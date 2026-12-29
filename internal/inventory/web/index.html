@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Track products, warehouses, stock movements, and order reservations.">
+  <title>Stockroom</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="/assets/favicon.svg" alt="" width="30" height="30"><span>Stockroom</span></div>
+    <nav aria-label="Main">
+      <a href="/docs">API reference</a>
+      <button id="disconnect" class="ghost" type="button" hidden>Disconnect</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="connect" class="connect card">
+      <p class="eyebrow">Inventory management</p>
+      <h1>Know what you have,<br>and where it is.</h1>
+      <p class="muted">Track stock across warehouses, transfer units between locations, and reserve inventory for orders.</p>
+      <form id="connect-form">
+        <label for="api-key">Unkey API key</label>
+        <div class="connect-row">
+          <input id="api-key" type="password" autocomplete="off" placeholder="Enter your API key" required>
+          <button class="primary" type="submit">Open inventory</button>
+        </div>
+        <p class="hint">Your key stays in this page's memory and is cleared when you reload or disconnect.</p>
+      </form>
+      <details class="local">
+        <summary>Local development</summary>
+        <p class="hint">Use this only when running the app directly on your machine, without the Unkey gateway.</p>
+        <button id="local" type="button" class="secondary">Open with local development access</button>
+      </details>
+      <p id="connect-error" class="error" role="alert"></p>
+    </section>
+
+    <section id="app" hidden>
+      <div class="heading">
+        <div>
+          <p class="eyebrow">Inventory overview</p>
+          <h1 id="view-title">Products</h1>
+        </div>
+        <div class="actions">
+          <button id="export" type="button" class="secondary">Export stock CSV</button>
+          <button id="add-product" type="button" class="primary" data-write>Add product</button>
+        </div>
+      </div>
+      <div id="summary" class="summary" aria-live="polite"></div>
+
+      <div class="card">
+        <div class="tabs" role="tablist" aria-label="Inventory views">
+          <button type="button" role="tab" data-view="products" aria-selected="true">Products</button>
+          <button type="button" role="tab" data-view="stock" aria-selected="false">Stock</button>
+          <button type="button" role="tab" data-view="orders" aria-selected="false">Orders</button>
+          <button type="button" role="tab" data-view="movements" aria-selected="false">Activity</button>
+          <button type="button" role="tab" data-view="warehouses" aria-selected="false">Warehouses</button>
+        </div>
+        <form id="filters" class="filters"></form>
+        <div id="list-error" class="error pad" role="alert"></div>
+        <div class="table-wrap">
+          <table>
+            <thead id="thead"></thead>
+            <tbody id="tbody"></tbody>
+          </table>
+        </div>
+        <div id="empty" class="empty" hidden>No records found.</div>
+        <div class="table-footer">
+          <span id="count" class="muted"></span>
+          <button id="more" type="button" class="secondary" hidden>Load more</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dialog">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <button id="dialog-close" type="button" class="ghost" aria-label="Close">Close</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
