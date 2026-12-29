@@ -2,17 +2,45 @@ package inventory
 
 import (
 	"context"
+	"errors"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Seed inserts sample inventory once. Running it again does not change data
-// or restore sample records that the user has edited or removed.
-func Seed(ctx context.Context, db *pgxpool.Pool) (bool, error) {
+// SampleData reports whether a request added the sample inventory.
+type SampleData struct {
+	Created bool `json:"created"`
+}
+
+func (s *Server) sampleDataRoute() *route {
+	return &route{
+		method: "POST", path: "/sample-data", summary: "Load sample inventory once per workspace", tag: "Workspace", operationID: "loadSampleData",
+		permission: PermWrite, response: SampleData{}, status: 200,
+		handle: func(r *request) (result, error) {
+			created, err := Seed(r.Context(), s.db, r.workspace(), r.actor())
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				err = problem(http.StatusConflict, "already_exists", "The workspace already has a warehouse, product, or order with the same code as the sample data")
+			}
+			return ok(SampleData{Created: created}), err
+		},
+	}
+}
+
+// Seed inserts sample inventory once per workspace. Running it again does not
+// change data or restore sample records that the user has edited or removed.
+func Seed(ctx context.Context, db *pgxpool.Pool, workspaceID, actor string) (bool, error) {
+	if exists, err := workspaceExists(ctx, db, workspaceID); err != nil {
+		return false, err
+	} else if !exists {
+		return false, notFound("Workspace")
+	}
 	created := false
 	err := pgx.BeginFunc(ctx, db, func(t pgx.Tx) error {
-		tag, err := t.Exec(ctx, "INSERT INTO seed_runs (name) VALUES ('stockroom-v1') ON CONFLICT (name) DO NOTHING")
+		tag, err := t.Exec(ctx, "INSERT INTO seed_runs (workspace_id, name) VALUES ($1::uuid, 'stockroom-v1') ON CONFLICT (workspace_id, name) DO NOTHING", workspaceID)
 		if err != nil {
 			return err
 		}
@@ -26,7 +54,7 @@ func Seed(ctx context.Context, db *pgxpool.Pool) (bool, error) {
 		}
 		wids := make([]string, len(warehouses))
 		for i, in := range warehouses {
-			res, err := insertWarehouse(ctx, t, in)
+			res, err := insertWarehouse(ctx, t, workspaceID, in)
 			if err != nil {
 				return err
 			}
@@ -45,29 +73,29 @@ func Seed(ctx context.Context, db *pgxpool.Pool) (bool, error) {
 		}
 		pids := make([]string, len(products))
 		for i, p := range products {
-			res, err := insertProduct(ctx, t, p.in)
+			res, err := insertProduct(ctx, t, workspaceID, p.in)
 			if err != nil {
 				return err
 			}
 			pids[i] = res.body.(Product).ID
 			for j, qty := range []int64{p.east, p.west} {
-				if _, err := adjust(ctx, t, adjustmentInput{ProductID: pids[i], WarehouseID: wids[j], Delta: qty, Reason: "Opening stock"}, "seed"); err != nil {
+				if _, err := adjust(ctx, t, workspaceID, adjustmentInput{ProductID: pids[i], WarehouseID: wids[j], Delta: qty, Reason: "Opening stock"}, actor); err != nil {
 					return err
 				}
 			}
 		}
-		_, err = reserveOrder(ctx, t, orderInput{
+		_, err = reserveOrder(ctx, t, workspaceID, orderInput{
 			Reference: "SO-1001", Customer: "Northside Studio", WarehouseID: wids[0],
 			Items: []orderItemInput{{ProductID: pids[0], Quantity: 4}, {ProductID: pids[2], Quantity: 10}},
-		}, "seed")
+		}, actor)
 		if err != nil {
 			return err
 		}
-		_, err = reserveOrder(ctx, t, orderInput{
+		_, err = reserveOrder(ctx, t, workspaceID, orderInput{
 			Reference: "SO-1002", Customer: "Harbor Books", WarehouseID: wids[1],
 			Notes: "Leave at the front desk.",
 			Items: []orderItemInput{{ProductID: pids[4], Quantity: 2}},
-		}, "seed")
+		}, actor)
 		return err
 	})
 	if err != nil {

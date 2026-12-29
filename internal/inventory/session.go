@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -35,12 +36,26 @@ type User struct {
 	Name  string `json:"name" db:"name"`
 }
 
+// Workspace holds one account's inventory.
+type Workspace struct {
+	ID   string `json:"id" db:"id"`
+	Name string `json:"name" db:"name"`
+}
+
 // Session is returned to the dashboard. Session.CSRFToken must be sent in the
 // X-CSRF-Token header on requests that change data.
 type Session struct {
-	User      User      `json:"user"`
-	CSRFToken string    `json:"csrfToken"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	Authenticated bool      `json:"authenticated"`
+	User          User      `json:"user"`
+	Workspace     Workspace `json:"workspace"`
+	CSRFToken     string    `json:"csrfToken"`
+	ExpiresAt     time.Time `json:"expiresAt"`
+}
+
+// signedOut is the /auth/me response without a valid session.
+type signedOut struct {
+	Authenticated bool  `json:"authenticated"`
+	User          *User `json:"user"`
 }
 
 type signUpInput struct {
@@ -186,8 +201,14 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) (result, error)
 	return result{status: http.StatusNoContent}, nil
 }
 
+// me returns 200 to signed-out visitors too, because browsers log a 401 as an
+// error on every visit to the public demo.
 func (s *Server) me(_ http.ResponseWriter, r *http.Request) (result, error) {
 	session, err := s.authenticateSession(r)
+	var p *Problem
+	if errors.As(err, &p) && p.Status == http.StatusUnauthorized {
+		return ok(signedOut{}), nil
+	}
 	return ok(session), err
 }
 
@@ -199,9 +220,22 @@ type issuedSession struct {
 	token string
 }
 
+// ensureWorkspace returns the user's workspace and creates it on first use.
+func ensureWorkspace(ctx context.Context, t pgx.Tx, user User) (Workspace, error) {
+	if _, err := t.Exec(ctx, "INSERT INTO workspaces (name, owner_id) VALUES ($1, $2::uuid) ON CONFLICT (owner_id) DO NOTHING",
+		user.Name+"'s workspace", user.ID); err != nil {
+		return Workspace{}, err
+	}
+	return one[Workspace](ctx, t, "SELECT id::text AS id, name FROM workspaces WHERE owner_id = $1::uuid", user.ID)
+}
+
 // createSession stores a new session and replaces the one the browser already
 // had, if any. It also removes expired sessions, so the table needs no cleanup job.
 func createSession(r *http.Request, t pgx.Tx, user User) (issuedSession, error) {
+	workspace, err := ensureWorkspace(r.Context(), t, user)
+	if err != nil {
+		return issuedSession{}, err
+	}
 	token, csrf := randomToken(), randomToken()
 	expires := time.Now().Add(sessionTTL).UTC().Truncate(time.Second)
 	if _, err := t.Exec(r.Context(), "DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1", presentedTokenHash(r)); err != nil {
@@ -211,18 +245,18 @@ func createSession(r *http.Request, t pgx.Tx, user User) (issuedSession, error) 
 		user.ID, hashToken(token), csrf, expires); err != nil {
 		return issuedSession{}, err
 	}
-	return issuedSession{Session: Session{User: user, CSRFToken: csrf, ExpiresAt: expires}, token: token}, nil
+	return issuedSession{Session: Session{Authenticated: true, User: user, Workspace: workspace, CSRFToken: csrf, ExpiresAt: expires}, token: token}, nil
 }
 
 func (s *Server) authenticateSession(r *http.Request) (Session, error) {
 	if _, err := r.Cookie(cookieName(r)); err != nil {
 		return Session{}, unauthorized("Sign in to continue")
 	}
-	var session Session
-	err := s.db.QueryRow(r.Context(), `SELECT u.id::text, u.email, u.name, s.csrf_token, s.expires_at
-		FROM sessions s JOIN users u ON u.id = s.user_id
+	session := Session{Authenticated: true}
+	err := s.db.QueryRow(r.Context(), `SELECT u.id::text, u.email, u.name, w.id::text, w.name, s.csrf_token, s.expires_at
+		FROM sessions s JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id
 		WHERE s.token_hash = $1 AND s.expires_at > now()`, presentedTokenHash(r)).
-		Scan(&session.User.ID, &session.User.Email, &session.User.Name, &session.CSRFToken, &session.ExpiresAt)
+		Scan(&session.User.ID, &session.User.Email, &session.User.Name, &session.Workspace.ID, &session.Workspace.Name, &session.CSRFToken, &session.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, unauthorized("Your session has expired. Sign in again")
 	}
@@ -252,8 +286,8 @@ func (s *Server) checkOrigin(r *http.Request) error {
 	return nil
 }
 
-// authenticateUser returns the caller for a dashboard request under /api/.
-// Every account can read and change the shared inventory.
+// authenticateUser returns the caller for a dashboard request under /api/. The
+// workspace comes from the session, never from the request.
 func (s *Server) authenticateUser(r *http.Request) (caller, error) {
 	session, err := s.authenticateSession(r)
 	if err != nil {
@@ -262,7 +296,7 @@ func (s *Server) authenticateUser(r *http.Request) (caller, error) {
 	if err := s.checkCSRF(r, session); err != nil {
 		return caller{}, err
 	}
-	return caller{actor: session.User.Email, scope: []string{"user", session.User.ID}}, nil
+	return caller{workspaceID: session.Workspace.ID, actor: session.User.Email, scope: []string{"user", session.User.ID}}, nil
 }
 
 func randomToken() string {

@@ -46,13 +46,27 @@ func (r *request) actor() string {
 	return callerFrom(r.Context()).actor
 }
 
+// workspace is the ID of the only workspace this request may read or change.
+// Every inventory query must filter by it.
+func (r *request) workspace() string {
+	return callerFrom(r.Context()).workspaceID
+}
+
+// scoped starts a query that only matches rows in the caller's workspace.
+func (r *request) scoped(alias string) *queryBuilder {
+	q := &queryBuilder{}
+	q.add(alias + ".workspace_id = " + q.arg(r.workspace()) + "::uuid")
+	return q
+}
+
 type callerKey struct{}
 
 // caller is the authenticated user or API key behind a request. The inventory
 // handlers see only this, whichever way the request was authenticated.
 type caller struct {
-	actor string   // Recorded in the ledger and on orders.
-	scope []string // Separates the idempotency keys of different callers.
+	workspaceID string
+	actor       string   // Recorded in the ledger and on orders.
+	scope       []string // Separates the idempotency keys of different callers.
 }
 
 func callerFrom(ctx context.Context) caller {
@@ -106,6 +120,7 @@ func New(db *pgxpool.Pool, log *slog.Logger) (*Server, error) {
 	s := &Server{db: db, log: log, started: time.Now(), crossOrigin: http.NewCrossOriginProtection()}
 	s.routes = append(s.catalogRoutes(), s.stockRoutes()...)
 	s.routes = append(s.routes, s.orderRoutes()...)
+	s.routes = append(s.routes, s.sampleDataRoute())
 	for _, rt := range s.routes {
 		rt.segments = strings.Split(rt.path, "/")
 		if rt.permission != PermRead && rt.permission != PermWrite {
@@ -188,7 +203,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch prefix, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/"); prefix {
 	case "v1":
-		routeName = s.inventory(rw, r, "/v1", authenticateKey)
+		routeName = s.inventory(rw, r, "/v1", s.authenticateKey)
 	case "api":
 		routeName = s.inventory(rw, r, "/api", func(r *http.Request, _ string) (caller, error) { return s.authenticateUser(r) })
 	case "auth":

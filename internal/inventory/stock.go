@@ -37,7 +37,7 @@ func (s *Server) stockRoutes() []*route {
 			method: "GET", path: "/stock", summary: "List stock by product and warehouse", tag: "Stock", operationID: "listStock",
 			permission: PermRead, response: Page[Stock]{}, status: 200, query: pagination(stockFilters...),
 			handle: func(r *request) (result, error) {
-				q := &queryBuilder{}
+				q := r.scoped("s")
 				addStockFilters(r, q, "s")
 				return list(r, s.db, stockSelect, "s", q, func(v Stock) int64 { return v.Seq })
 			},
@@ -59,7 +59,7 @@ func (s *Server) stockRoutes() []*route {
 					return result{}, invalid("delta", "must not be zero")
 				}
 				return s.mutate(r, func(t pgx.Tx) (result, error) {
-					ch, err := adjust(r.Context(), t, in, r.actor())
+					ch, err := adjust(r.Context(), t, r.workspace(), in, r.actor())
 					return result{status: http.StatusCreated, body: ch}, err
 				})
 			},
@@ -80,7 +80,7 @@ func (s *Server) stockRoutes() []*route {
 				filter("orderId", "Only movements for this order.", uuidSchema()),
 				filter("kind", "Movement type.", enum("adjustment", "transfer_in", "transfer_out", "reserve", "release", "ship")))...),
 			handle: func(r *request) (result, error) {
-				q := &queryBuilder{}
+				q := r.scoped("m")
 				addStockFilters(r, q, "m")
 				if v := r.query.Get("orderId"); v != "" {
 					q.add("m.order_id = " + q.arg(v) + "::uuid")
@@ -96,13 +96,13 @@ func (s *Server) stockRoutes() []*route {
 			permission: PermRead, response: Summary{}, status: 200,
 			handle: func(r *request) (result, error) {
 				sum, err := one[Summary](r.Context(), s.db, `SELECT
-					(SELECT count(*) FROM products WHERE NOT archived) AS products,
-					(SELECT count(*) FROM warehouses) AS warehouses,
-					(SELECT COALESCE(sum(on_hand),0)::bigint FROM stock) AS units_on_hand,
-					(SELECT COALESCE(sum(reserved),0)::bigint FROM stock) AS units_reserved,
-					(SELECT count(*) FROM (`+productSelect+`) x WHERE x.low_stock) AS low_stock,
-					(SELECT count(*) FROM orders WHERE status='reserved') AS open_orders,
-					(SELECT COALESCE(sum(s.on_hand * p.price_cents),0)::bigint FROM stock s JOIN products p ON p.id=s.product_id) AS inventory_value`)
+					(SELECT count(*) FROM products WHERE workspace_id=$1::uuid AND NOT archived) AS products,
+					(SELECT count(*) FROM warehouses WHERE workspace_id=$1::uuid) AS warehouses,
+					(SELECT COALESCE(sum(on_hand),0)::bigint FROM stock WHERE workspace_id=$1::uuid) AS units_on_hand,
+					(SELECT COALESCE(sum(reserved),0)::bigint FROM stock WHERE workspace_id=$1::uuid) AS units_reserved,
+					(SELECT count(*) FROM (`+productSelect+` WHERE p.workspace_id=$1::uuid) x WHERE x.low_stock) AS low_stock,
+					(SELECT count(*) FROM orders WHERE workspace_id=$1::uuid AND status='reserved') AS open_orders,
+					(SELECT COALESCE(sum(s.on_hand * p.price_cents),0)::bigint FROM stock s JOIN products p ON p.id=s.product_id WHERE s.workspace_id=$1::uuid) AS inventory_value`, r.workspace())
 				sum.Currency = "USD"
 				return ok(sum), err
 			},
@@ -123,9 +123,9 @@ func addStockFilters(r *request, q *queryBuilder, alias string) {
 	}
 }
 
-func requireWarehouse(ctx context.Context, t pgx.Tx, id string) error {
+func requireWarehouse(ctx context.Context, t pgx.Tx, workspaceID, id string) error {
 	var found string
-	err := t.QueryRow(ctx, "SELECT id::text FROM warehouses WHERE id=$1::uuid FOR KEY SHARE", id).Scan(&found)
+	err := t.QueryRow(ctx, "SELECT id::text FROM warehouses WHERE workspace_id=$1::uuid AND id=$2::uuid FOR KEY SHARE", workspaceID, id).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return notFound("Warehouse")
 	}
@@ -139,8 +139,8 @@ func archivedProduct(p lockedProduct) error {
 	return nil
 }
 
-func adjust(ctx context.Context, t pgx.Tx, in adjustmentInput, actor string) (StockChange, error) {
-	p, err := lockProduct(ctx, t, in.ProductID)
+func adjust(ctx context.Context, t pgx.Tx, workspaceID string, in adjustmentInput, actor string) (StockChange, error) {
+	p, err := lockProduct(ctx, t, workspaceID, in.ProductID)
 	if err != nil {
 		return StockChange{}, err
 	}
@@ -149,11 +149,11 @@ func adjust(ctx context.Context, t pgx.Tx, in adjustmentInput, actor string) (St
 			return StockChange{}, err
 		}
 	}
-	if err := requireWarehouse(ctx, t, in.WarehouseID); err != nil {
+	if err := requireWarehouse(ctx, t, workspaceID, in.WarehouseID); err != nil {
 		return StockChange{}, err
 	}
 	return recordChange(ctx, t, movementInput{
-		productID: p.ID, warehouseID: in.WarehouseID, kind: "adjustment",
+		workspaceID: workspaceID, productID: p.ID, warehouseID: in.WarehouseID, kind: "adjustment",
 		onHand: in.Delta, reason: strings.TrimSpace(in.Reason), actor: actor,
 	})
 }
@@ -168,21 +168,21 @@ func (s *Server) transferStock(r *request) (result, error) {
 	}
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
 		ctx := r.Context()
-		p, err := lockProduct(ctx, t, in.ProductID)
+		p, err := lockProduct(ctx, t, r.workspace(), in.ProductID)
 		if err != nil {
 			return result{}, err
 		}
-		if err := requireWarehouse(ctx, t, in.FromWarehouseID); err != nil {
+		if err := requireWarehouse(ctx, t, r.workspace(), in.FromWarehouseID); err != nil {
 			return result{}, err
 		}
-		if err := requireWarehouse(ctx, t, in.ToWarehouseID); err != nil {
+		if err := requireWarehouse(ctx, t, r.workspace(), in.ToWarehouseID); err != nil {
 			return result{}, err
 		}
 		var id string
 		if err := t.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&id); err != nil {
 			return result{}, err
 		}
-		base := movementInput{productID: p.ID, reason: strings.TrimSpace(in.Reason), actor: r.actor(), transferID: &id}
+		base := movementInput{workspaceID: r.workspace(), productID: p.ID, reason: strings.TrimSpace(in.Reason), actor: r.actor(), transferID: &id}
 		out := base
 		out.kind, out.warehouseID, out.onHand = "transfer_out", in.FromWarehouseID, -in.Quantity
 		from, err := recordChange(ctx, t, out)
@@ -213,7 +213,7 @@ func csvSafe(v string) string {
 }
 
 func (s *Server) exportStock(r *request) (result, error) {
-	q := &queryBuilder{}
+	q := r.scoped("s")
 	addStockFilters(r, q, "s")
 	rows, err := s.db.Query(r.Context(), stockSelect+q.sql()+" ORDER BY s.seq DESC", q.args...)
 	if err != nil {

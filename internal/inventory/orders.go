@@ -52,7 +52,7 @@ func (s *Server) orderRoutes() []*route {
 			permission: PermRead, response: Order{}, status: 200,
 			handle: func(r *request) (result, error) {
 				o, err := tx(r.Context(), s, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(t pgx.Tx) (Order, error) {
-					return getOrder(r.Context(), t, r.id(), false)
+					return getOrder(r.Context(), t, r.workspace(), r.id(), false)
 				})
 				return ok(o), err
 			},
@@ -70,7 +70,7 @@ func (s *Server) orderRoutes() []*route {
 	}
 }
 
-func loadOrderItems(ctx context.Context, db queryer, orders []Order) error {
+func loadOrderItems(ctx context.Context, db queryer, workspaceID string, orders []Order) error {
 	if len(orders) == 0 {
 		return nil
 	}
@@ -81,7 +81,7 @@ func loadOrderItems(ctx context.Context, db queryer, orders []Order) error {
 		index[orders[i].ID] = i
 		orders[i].Items = []OrderItem{}
 	}
-	rows, err := db.Query(ctx, "SELECT order_id::text, product_id::text, sku, name, quantity, unit_price_cents FROM order_items WHERE order_id = ANY($1::uuid[]) ORDER BY order_id, product_id", ids)
+	rows, err := db.Query(ctx, "SELECT order_id::text, product_id::text, sku, name, quantity, unit_price_cents FROM order_items WHERE workspace_id = $1::uuid AND order_id = ANY($2::uuid[]) ORDER BY order_id, product_id", workspaceID, ids)
 	if err != nil {
 		return err
 	}
@@ -98,12 +98,12 @@ func loadOrderItems(ctx context.Context, db queryer, orders []Order) error {
 	return rows.Err()
 }
 
-func getOrder(ctx context.Context, db queryer, id string, lock bool) (Order, error) {
-	sql := orderSelect + " WHERE o.id=$1::uuid"
+func getOrder(ctx context.Context, db queryer, workspaceID, id string, lock bool) (Order, error) {
+	sql := orderSelect + " WHERE o.workspace_id=$1::uuid AND o.id=$2::uuid"
 	if lock {
 		sql += " FOR UPDATE OF o"
 	}
-	o, err := one[Order](ctx, db, sql, id)
+	o, err := one[Order](ctx, db, sql, workspaceID, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, notFound("Order")
 	}
@@ -111,7 +111,7 @@ func getOrder(ctx context.Context, db queryer, id string, lock bool) (Order, err
 		return o, err
 	}
 	orders := []Order{o}
-	if err := loadOrderItems(ctx, db, orders); err != nil {
+	if err := loadOrderItems(ctx, db, workspaceID, orders); err != nil {
 		return o, err
 	}
 	return orders[0], nil
@@ -132,18 +132,18 @@ func (s *Server) createOrder(r *request) (result, error) {
 		seen[id] = true
 	}
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
-		o, err := reserveOrder(r.Context(), t, in, r.actor())
+		o, err := reserveOrder(r.Context(), t, r.workspace(), in, r.actor())
 		return result{status: http.StatusCreated, body: o}, err
 	})
 }
 
-func reserveOrder(ctx context.Context, t pgx.Tx, in orderInput, actor string) (Order, error) {
+func reserveOrder(ctx context.Context, t pgx.Tx, workspaceID string, in orderInput, actor string) (Order, error) {
 	items := slices.Clone(in.Items)
 	slices.SortFunc(items, func(a, b orderItemInput) int { return strings.Compare(a.ProductID, b.ProductID) })
 	products := make([]lockedProduct, len(items))
 	var total int64
 	for i, item := range items {
-		p, err := lockProduct(ctx, t, item.ProductID)
+		p, err := lockProduct(ctx, t, workspaceID, item.ProductID)
 		if err != nil {
 			return Order{}, err
 		}
@@ -153,37 +153,37 @@ func reserveOrder(ctx context.Context, t pgx.Tx, in orderInput, actor string) (O
 		products[i] = p
 		total += p.PriceCents * item.Quantity
 	}
-	if err := requireWarehouse(ctx, t, in.WarehouseID); err != nil {
+	if err := requireWarehouse(ctx, t, workspaceID, in.WarehouseID); err != nil {
 		return Order{}, err
 	}
 	var id string
-	err := t.QueryRow(ctx, `INSERT INTO orders (reference, customer, warehouse_id, status, total_cents, notes, created_by)
-		VALUES ($1, $2, $3::uuid, 'reserved', $4, $5, $6) RETURNING id::text`,
-		in.Reference, strings.TrimSpace(in.Customer), in.WarehouseID, total, in.Notes, actor).Scan(&id)
+	err := t.QueryRow(ctx, `INSERT INTO orders (workspace_id, reference, customer, warehouse_id, status, total_cents, notes, created_by)
+		VALUES ($1::uuid, $2, $3, $4::uuid, 'reserved', $5, $6, $7) RETURNING id::text`,
+		workspaceID, in.Reference, strings.TrimSpace(in.Customer), in.WarehouseID, total, in.Notes, actor).Scan(&id)
 	if err != nil {
 		return Order{}, err
 	}
 	for i, item := range items {
 		p := products[i]
-		if _, err := t.Exec(ctx, `INSERT INTO order_items (order_id, product_id, sku, name, quantity, unit_price_cents)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)`, id, p.ID, p.SKU, p.Name, item.Quantity, p.PriceCents); err != nil {
+		if _, err := t.Exec(ctx, `INSERT INTO order_items (workspace_id, order_id, product_id, sku, name, quantity, unit_price_cents)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)`, workspaceID, id, p.ID, p.SKU, p.Name, item.Quantity, p.PriceCents); err != nil {
 			return Order{}, err
 		}
 		_, err := recordChange(ctx, t, movementInput{
-			productID: p.ID, warehouseID: in.WarehouseID, kind: "reserve", reserved: item.Quantity,
+			workspaceID: workspaceID, productID: p.ID, warehouseID: in.WarehouseID, kind: "reserve", reserved: item.Quantity,
 			reason: "Reserved for order " + in.Reference, actor: actor, orderID: &id,
 		})
 		if err != nil {
 			return Order{}, err
 		}
 	}
-	return getOrder(ctx, t, id, false)
+	return getOrder(ctx, t, workspaceID, id, false)
 }
 
 func (s *Server) finishOrder(r *request, status string) (result, error) {
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
 		ctx := r.Context()
-		o, err := getOrder(ctx, t, r.id(), true)
+		o, err := getOrder(ctx, t, r.workspace(), r.id(), true)
 		if err != nil {
 			return result{}, err
 		}
@@ -192,13 +192,13 @@ func (s *Server) finishOrder(r *request, status string) (result, error) {
 		}
 		// Order items are sorted by product ID.
 		for _, item := range o.Items {
-			if _, err := lockProduct(ctx, t, item.ProductID); err != nil {
+			if _, err := lockProduct(ctx, t, r.workspace(), item.ProductID); err != nil {
 				return result{}, err
 			}
 		}
 		for _, item := range o.Items {
 			m := movementInput{
-				productID: item.ProductID, warehouseID: o.WarehouseID, reserved: -item.Quantity,
+				workspaceID: r.workspace(), productID: item.ProductID, warehouseID: o.WarehouseID, reserved: -item.Quantity,
 				actor: r.actor(), orderID: &o.ID,
 			}
 			if status == "fulfilled" {
@@ -210,17 +210,17 @@ func (s *Server) finishOrder(r *request, status string) (result, error) {
 				return result{}, err
 			}
 		}
-		if _, err := t.Exec(ctx, "UPDATE orders SET status=$2, updated_at=now() WHERE id=$1::uuid", o.ID, status); err != nil {
+		if _, err := t.Exec(ctx, "UPDATE orders SET status=$2, updated_at=now() WHERE id=$1::uuid AND workspace_id=$3::uuid", o.ID, status, r.workspace()); err != nil {
 			return result{}, err
 		}
-		o, err = getOrder(ctx, t, o.ID, false)
+		o, err = getOrder(ctx, t, r.workspace(), o.ID, false)
 		return ok(o), err
 	})
 }
 
 func (s *Server) listOrders(r *request) (result, error) {
 	return tx(r.Context(), s, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(t pgx.Tx) (result, error) {
-		q := &queryBuilder{}
+		q := r.scoped("o")
 		if v := r.query.Get("status"); v != "" {
 			q.add("o.status = " + q.arg(v))
 		}
@@ -236,7 +236,7 @@ func (s *Server) listOrders(r *request) (result, error) {
 			return result{}, err
 		}
 		page := res.body.(Page[Order])
-		if err := loadOrderItems(r.Context(), t, page.Data); err != nil {
+		if err := loadOrderItems(r.Context(), t, r.workspace(), page.Data); err != nil {
 			return result{}, err
 		}
 		return res, nil

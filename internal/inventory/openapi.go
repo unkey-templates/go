@@ -129,7 +129,7 @@ func (s *Server) buildOpenAPI() ([]byte, error) {
 		"info": map[string]any{
 			"title":       "Stockroom Inventory API",
 			"version":     Version,
-			"description": "Products, warehouses, stock transfers, and order reservations. All prices are in US cents. The Unkey gateway verifies API keys.",
+			"description": "Products, warehouses, stock transfers, and order reservations. All prices are in US cents. The Unkey gateway verifies API keys. Each key reads and changes one workspace, named by its external ID or meta.workspaceId.",
 		},
 		"paths": paths,
 		"components": map[string]any{

@@ -86,7 +86,7 @@ func asProblem(err error) *Problem {
 		case "40001", "40P01", "55P03":
 			out = problem(http.StatusConflict, "concurrent_update", "Another request changed this data. Retry the request")
 		default:
-			if strings.HasPrefix(pgErr.Code, "08") || pgErr.Code == "57P01" || pgErr.Code == "57P03" || pgErr.Code == "53300" || pgErr.Code == "42P01" {
+			if strings.HasPrefix(pgErr.Code, "08") || pgErr.Code == "57P01" || pgErr.Code == "57P03" || pgErr.Code == "53300" || pgErr.Code == "42P01" || pgErr.Code == "42703" {
 				out = problem(http.StatusServiceUnavailable, "database_unavailable", "The database is unavailable or has not been migrated")
 			}
 		}

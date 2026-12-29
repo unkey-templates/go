@@ -129,10 +129,10 @@ func TestAuthentication(t *testing.T) {
 		{"missing", "GET", "", 401},
 		{"malformed", "GET", "{", 401},
 		{"wrong version", "GET", `{"version":"v2","subject":"x","source":{"key":{"keyId":"k","keySpaceId":"s"}}}`, 401},
-		{"no permissions", "GET", principal("tester"), 403},
-		{"read only", "GET", principal("tester", PermRead), 200},
-		{"read only write", "POST", principal("tester", PermRead), 403},
-		{"write only read", "GET", principal("tester", PermWrite), 403},
+		{"no permissions", "GET", f.principal("tester"), 403},
+		{"read only", "GET", f.principal("tester", PermRead), 200},
+		{"read only write", "POST", f.principal("tester", PermRead), 403},
+		{"write only read", "GET", f.principal("tester", PermWrite), 403},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -154,12 +154,12 @@ func TestMigrationsSeedAndHealth(t *testing.T) {
 	}
 	equal(t, applied, 0)
 
-	created, err := Seed(ctx, f.db)
+	created, err := Seed(ctx, f.db, f.workspace, "seed")
 	if err != nil {
 		t.Fatal(err)
 	}
 	equal(t, created, true)
-	created, err = Seed(ctx, f.db)
+	created, err = Seed(ctx, f.db, f.workspace, "seed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestMigrationsSeedAndHealth(t *testing.T) {
 		}
 	}
 
-	secret := principal("private-subject", PermRead)
+	secret := f.principal("private-subject", PermRead)
 	f.callWith("GET", "/v1/products", nil, map[string]string{"X-Unkey-Principal": secret, "X-Request-ID": "test-request"}, 200)
 	logs := f.logs.String()
 	if strings.Contains(logs, "private-subject") || strings.Contains(logs, "key_test") {

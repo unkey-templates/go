@@ -19,7 +19,7 @@ import (
 	"github.com/unkey-templates/go/internal/inventory"
 )
 
-const usage = "usage: stockroom [serve|migrate|seed|openapi|version]"
+const usage = "usage: stockroom [serve|migrate|seed <workspace-id>|openapi|version]"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -32,11 +32,11 @@ func run(args []string) int {
 		return 1
 	}
 	command := "serve"
-	if len(args) > 1 {
+	if len(args) > 2 || (len(args) == 2) != (len(args) > 0 && args[0] == "seed") {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
-	if len(args) == 1 {
+	if len(args) > 0 {
 		command = args[0]
 	}
 	switch command {
@@ -95,7 +95,7 @@ func run(args []string) int {
 		log.Info("migrations are up to date")
 		return 0
 	case "seed":
-		created, err := inventory.Seed(ctx, db)
+		created, err := inventory.Seed(ctx, db, args[1], "seed")
 		if err != nil {
 			log.Error("seed failed", "error", inventory.SafeError(err))
 			return 1

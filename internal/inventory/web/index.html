@@ -22,7 +22,7 @@
 
   <main>
     <div id="demo-banner" class="demo-banner" hidden>
-      <p><strong>Live demo.</strong> You are viewing read-only sample data. Create an account to manage the live inventory.</p>
+      <p><strong>Live demo.</strong> You are viewing read-only sample data. Create an account to get your own workspace.</p>
       <div class="actions">
         <a class="secondary" href="#sign-in">Sign in</a>
         <a class="primary" href="#sign-up">Create account</a>
@@ -31,7 +31,7 @@
 
     <section id="sign-in-view" class="auth card" aria-labelledby="sign-in-title" hidden>
       <h1 id="sign-in-title">Sign in</h1>
-      <p class="muted">Open your Stockroom dashboard.</p>
+      <p class="muted">Open your Stockroom workspace.</p>
       <form id="sign-in-form" method="post">
         <div class="field"><label for="sign-in-email">Email</label><input id="sign-in-email" name="email" type="email" autocomplete="username" maxlength="254" required></div>
         <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="current-password" required></div>
@@ -64,6 +64,20 @@
           <button id="export" type="button" class="secondary">Export stock CSV</button>
           <button id="add-product" type="button" class="primary" data-write>Add product</button>
         </div>
+      </div>
+      <div id="workspace" class="workspace card" hidden>
+        <div>
+          <strong id="workspace-name"></strong>
+          <span class="sub">For <code>/v1</code> access, set this workspace ID as the external ID of an Unkey API key.</span>
+        </div>
+        <div class="workspace-id">
+          <code id="workspace-id" aria-label="Workspace ID"></code>
+          <button id="copy-workspace-id" type="button" class="secondary">Copy workspace ID</button>
+        </div>
+      </div>
+      <div id="empty-workspace" class="demo-banner" hidden>
+        <p><strong>Your workspace is empty.</strong> Add your own warehouses and products, or start with sample data.</p>
+        <button id="load-sample" type="button" class="primary">Load sample data</button>
       </div>
       <div id="summary" class="summary" aria-live="polite"></div>
 

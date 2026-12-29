@@ -90,7 +90,7 @@ func run() (err error) {
 		binary = os.Args[1]
 	}
 	if os.Getenv("DATABASE_URL") == "" {
-		return errors.New("set DATABASE_URL to a migrated and seeded test database")
+		return errors.New("set DATABASE_URL to a migrated test database")
 	}
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -136,8 +136,8 @@ func run() (err error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// The Unkey gateway sets this header after it verifies an API key.
-	auth := `{"version":"v1","subject":"smoke","source":{"key":{"keyId":"key_smoke","keySpaceId":"ks_smoke","permissions":["inventory.read","inventory.write"]}}}`
+	// A verified key that isn't linked to a workspace.
+	unlinked := principal("")
 	checks := []struct {
 		path, auth, contains string
 		status               int
@@ -149,34 +149,18 @@ func run() (err error) {
 		{"/assets/app.js", "", "use strict", 200},
 		{"/v1/products", "", "unauthorized", 401},
 		{"/api/warehouses", "", "unauthorized", 401},
-		{"/api/warehouses", auth, "unauthorized", 401},
-		{"/auth/me", "", "unauthorized", 401},
+		{"/api/warehouses", unlinked, "unauthorized", 401},
+		{"/v1/warehouses", unlinked, "workspace_forbidden", 403},
+		{"/auth/me", "", `"authenticated":false`, 200},
 		{"/", "", "demo-banner", 200},
 		{"/demo/summary", "", `"products":6`, 200},
 		{"/demo/products", "", "MUG-CERAMIC", 200},
 		{"/demo/orders", "", "SO-1001", 200},
-		{"/v1/products", auth, `"data"`, 200},
-		{"/v1/summary", auth, `"currency":"USD"`, 200},
 	}
 	for _, ch := range checks {
 		if err := c.check("GET", ch.path, ch.auth, nil, ch.status, ch.contains); err != nil {
 			return err
 		}
-	}
-
-	code := "SMOKE-" + rand.Text()
-	data, err := c.request("POST", "/v1/products", auth, map[string]any{"sku": code, "name": "Smoke test product", "priceCents": 100}, 201)
-	if err != nil {
-		return err
-	}
-	var product struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(data, &product); err != nil {
-		return err
-	}
-	if err := c.check("DELETE", "/v1/products/"+product.ID, auth, nil, 204, ""); err != nil {
-		return err
 	}
 
 	if err := c.checkAccount(); err != nil {
@@ -199,7 +183,8 @@ func run() (err error) {
 	return nil
 }
 
-// checkAccount signs up, signs out, signs in, and uses the dashboard API.
+// checkAccount signs up, signs out, signs in, and uses the new workspace through
+// the dashboard API and the programmatic API.
 func (c client) checkAccount() error {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -209,6 +194,7 @@ func (c client) checkAccount() error {
 	defer c.http.CloseIdleConnections()
 	email := "smoke-" + strings.ToLower(rand.Text()) + "@example.com"
 	password := rand.Text()
+	var workspace string
 	authenticate := func(path string, body map[string]string, want int) error {
 		data, err := c.request("POST", path, "", body, want)
 		if err != nil {
@@ -216,14 +202,17 @@ func (c client) checkAccount() error {
 		}
 		var session struct {
 			CSRFToken string `json:"csrfToken"`
+			Workspace struct {
+				ID string `json:"id"`
+			} `json:"workspace"`
 		}
 		if err := json.Unmarshal(data, &session); err != nil {
 			return err
 		}
-		if session.CSRFToken == "" {
-			return fmt.Errorf("POST %s: no CSRF token", path)
+		if session.CSRFToken == "" || session.Workspace.ID == "" {
+			return fmt.Errorf("POST %s: no CSRF token or workspace", path)
 		}
-		c.csrf = session.CSRFToken
+		c.csrf, workspace = session.CSRFToken, session.Workspace.ID
 		fmt.Printf("ok POST %s %d\n", path, want)
 		return nil
 	}
@@ -243,7 +232,7 @@ func (c client) checkAccount() error {
 	if err := c.check("GET", "/auth/me", "", nil, 200, email); err != nil {
 		return err
 	}
-	if err := c.check("GET", "/api/warehouses", "", nil, 200, `"data"`); err != nil {
+	if err := c.check("GET", "/api/warehouses", "", nil, 200, `"data":[]`); err != nil {
 		return err
 	}
 	// A session does not open the programmatic API.
@@ -270,5 +259,53 @@ func (c client) checkAccount() error {
 	if err := c.check("DELETE", "/api/warehouses/"+created.ID, "", nil, 204, ""); err != nil {
 		return err
 	}
+	if err := c.check("POST", "/api/sample-data", "", nil, 200, `"created":true`); err != nil {
+		return err
+	}
+	if err := c.checkKey(principal(workspace)); err != nil {
+		return err
+	}
 	return c.check("POST", "/auth/sign-out", "", nil, 204, "")
+}
+
+// checkKey uses /v1 as an API key linked to the workspace.
+func (c client) checkKey(auth string) error {
+	if err := c.check("GET", "/v1/products", auth, nil, 200, "MUG-CERAMIC"); err != nil {
+		return err
+	}
+	if err := c.check("GET", "/v1/summary", auth, nil, 200, `"products":6`); err != nil {
+		return err
+	}
+	data, err := c.request("POST", "/v1/products", auth, map[string]any{"sku": "SMOKE", "name": "Smoke test product", "priceCents": 100}, 201)
+	if err != nil {
+		return err
+	}
+	var product struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(data, &product); err != nil {
+		return err
+	}
+	return c.check("DELETE", "/v1/products/"+product.ID, auth, nil, 204, "")
+}
+
+// principal is the header that the Unkey gateway sets after it verifies an API
+// key. The external ID of the key's identity is the workspace ID.
+func principal(workspace string) string {
+	p := map[string]any{
+		"version": "v1", "type": "API_KEY", "subject": "key_smoke",
+		"source": map[string]any{"key": map[string]any{
+			"keyId": "key_smoke", "keySpaceId": "ks_smoke", "meta": map[string]any{},
+			"permissions": []string{"inventory.read", "inventory.write"},
+		}},
+	}
+	if workspace != "" {
+		p["subject"] = workspace
+		p["identity"] = map[string]any{"externalId": workspace, "meta": map[string]any{}}
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }

@@ -134,9 +134,13 @@ function render() {
   $("demo-banner").hidden = Boolean(session || form);
   $("nav-sign-in").hidden = Boolean(session || form);
   $("account").hidden = !session;
+  $("workspace").hidden = !session;
+  $("empty-workspace").hidden = true;
   $("sign-out").hidden = !session;
   $("account-name").textContent = session ? session.user.name : "";
   $("account-email").textContent = session ? session.user.email : "";
+  $("workspace-name").textContent = session ? session.workspace.name : "";
+  $("workspace-id").textContent = session ? session.workspace.id : "";
   if (form) {
     $(form + "-form").querySelector("input").focus();
     return;
@@ -178,12 +182,37 @@ async function signOut() {
 
 async function start() {
   try {
-    session = await api("/auth/me");
+    const me = await api("/auth/me");
+    session = me.authenticated ? me : null;
   } catch (_) {
     session = null;
   }
   if (session) history.replaceState(null, "", "/");
   render();
+}
+
+async function copyWorkspaceId() {
+  try {
+    await navigator.clipboard.writeText(session.workspace.id);
+    toast("Workspace ID copied");
+  } catch (_) {
+    // The clipboard needs HTTPS and permission, so leave the ID selected instead.
+    getSelection().selectAllChildren($("workspace-id"));
+    toast("Press Ctrl+C or Cmd+C to copy the workspace ID");
+  }
+}
+
+async function loadSampleData() {
+  $("load-sample").disabled = true;
+  try {
+    const { created } = await api("/api/sample-data", { method: "POST" });
+    toast(created ? "Sample data loaded" : "This workspace already loaded the sample data");
+    await refresh();
+  } catch (err) {
+    showError(err);
+  } finally {
+    $("load-sample").disabled = false;
+  }
 }
 
 // Wraps an action that changes data, which the demo doesn't allow.
@@ -192,6 +221,7 @@ function edit(action) {
 }
 
 function renderSummary(s) {
+  $("empty-workspace").hidden = !session || s.products > 0 || s.warehouses > 0;
   $("summary").replaceChildren(...[
     ["Active products", s.products.toLocaleString()],
     ["Units on hand", s.unitsOnHand.toLocaleString()],
@@ -558,6 +588,8 @@ async function showStock(p) {
 accountForm("sign-in");
 accountForm("sign-up");
 $("sign-out").addEventListener("click", signOut);
+$("copy-workspace-id").addEventListener("click", copyWorkspaceId);
+$("load-sample").addEventListener("click", loadSampleData);
 window.addEventListener("hashchange", render);
 $("add-product").addEventListener("click", edit(() => productForm()));
 $("dialog-close").addEventListener("click", () => $("dialog").close());

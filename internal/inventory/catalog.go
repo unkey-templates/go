@@ -77,7 +77,7 @@ func (s *Server) catalogRoutes() []*route {
 			method: "GET", path: "/products/{id}", summary: "Get a product", tag: "Products", operationID: "getProduct",
 			permission: PermRead, response: Product{}, status: 200,
 			handle: func(r *request) (result, error) {
-				p, err := getProduct(r.Context(), s.db, r.id())
+				p, err := getProduct(r.Context(), s.db, r.workspace(), r.id())
 				return ok(p), err
 			},
 		},
@@ -101,17 +101,18 @@ func (s *Server) catalogRoutes() []*route {
 			query: pagination(filter("q", "Case-insensitive search in code, name, and location.", str(1, 120))),
 			handle: func(r *request) (result, error) {
 				q := &queryBuilder{}
+				warehouses := "SELECT w.* FROM (" + warehouseSelect + " WHERE workspace_id = " + q.arg(r.workspace()) + "::uuid) w"
 				if v := r.query.Get("q"); v != "" {
 					q.add("(w.code ILIKE " + q.arg(searchPattern(v)) + " ESCAPE '\\' OR w.name ILIKE " + q.arg(searchPattern(v)) + " ESCAPE '\\' OR w.location ILIKE " + q.arg(searchPattern(v)) + " ESCAPE '\\')")
 				}
-				return list(r, s.db, "SELECT w.* FROM ("+warehouseSelect+") w", "w", q, func(w Warehouse) int64 { return w.Seq })
+				return list(r, s.db, warehouses, "w", q, func(w Warehouse) int64 { return w.Seq })
 			},
 		},
 		{
 			method: "GET", path: "/warehouses/{id}", summary: "Get a warehouse", tag: "Warehouses", operationID: "getWarehouse",
 			permission: PermRead, response: Warehouse{}, status: 200,
 			handle: func(r *request) (result, error) {
-				w, err := getWarehouse(r.Context(), s.db, r.id())
+				w, err := getWarehouse(r.Context(), s.db, r.workspace(), r.id())
 				return ok(w), err
 			},
 		},
@@ -127,16 +128,16 @@ func (s *Server) catalogRoutes() []*route {
 	}
 }
 
-func getProduct(ctx context.Context, db queryer, id string) (Product, error) {
-	p, err := one[Product](ctx, db, productSelect+" WHERE p.id = $1::uuid", id)
+func getProduct(ctx context.Context, db queryer, workspaceID, id string) (Product, error) {
+	p, err := one[Product](ctx, db, productSelect+" WHERE p.workspace_id = $1::uuid AND p.id = $2::uuid", workspaceID, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("Product")
 	}
 	return p, err
 }
 
-func getWarehouse(ctx context.Context, db queryer, id string) (Warehouse, error) {
-	w, err := one[Warehouse](ctx, db, warehouseSelect+" WHERE id = $1::uuid", id)
+func getWarehouse(ctx context.Context, db queryer, workspaceID, id string) (Warehouse, error) {
+	w, err := one[Warehouse](ctx, db, warehouseSelect+" WHERE workspace_id = $1::uuid AND id = $2::uuid", workspaceID, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return w, notFound("Warehouse")
 	}
@@ -149,19 +150,19 @@ func (s *Server) createProduct(r *request) (result, error) {
 		return result{}, err
 	}
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
-		return insertProduct(r.Context(), t, in)
+		return insertProduct(r.Context(), t, r.workspace(), in)
 	})
 }
 
-func insertProduct(ctx context.Context, t pgx.Tx, in productInput) (result, error) {
+func insertProduct(ctx context.Context, t pgx.Tx, workspaceID string, in productInput) (result, error) {
 	var id string
-	err := t.QueryRow(ctx, `INSERT INTO products (sku, name, description, category, price_cents, reorder_point)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
-		in.SKU, strings.TrimSpace(in.Name), in.Description, in.Category, in.PriceCents, in.ReorderPoint).Scan(&id)
+	err := t.QueryRow(ctx, `INSERT INTO products (workspace_id, sku, name, description, category, price_cents, reorder_point)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7) RETURNING id::text`,
+		workspaceID, in.SKU, strings.TrimSpace(in.Name), in.Description, in.Category, in.PriceCents, in.ReorderPoint).Scan(&id)
 	if err != nil {
 		return result{}, err
 	}
-	p, err := getProduct(ctx, t, id)
+	p, err := getProduct(ctx, t, workspaceID, id)
 	return result{status: http.StatusCreated, body: p}, err
 }
 
@@ -183,8 +184,9 @@ func applyProductFilters(r *request, q *queryBuilder) {
 
 func (s *Server) listProducts(r *request) (result, error) {
 	q := &queryBuilder{}
+	products := "SELECT x.* FROM (" + productSelect + " WHERE p.workspace_id = " + q.arg(r.workspace()) + "::uuid) x"
 	applyProductFilters(r, q)
-	return list(r, s.db, "SELECT x.* FROM ("+productSelect+") x", "x", q, func(p Product) int64 { return p.Seq })
+	return list(r, s.db, products, "x", q, func(p Product) int64 { return p.Seq })
 }
 
 type lockedProduct struct {
@@ -197,9 +199,9 @@ type lockedProduct struct {
 
 // lockProducts serializes stock changes per product. Callers acquire order
 // locks first and product locks in sorted order to avoid deadlocks.
-func lockProduct(ctx context.Context, t pgx.Tx, id string) (lockedProduct, error) {
+func lockProduct(ctx context.Context, t pgx.Tx, workspaceID, id string) (lockedProduct, error) {
 	var p lockedProduct
-	err := t.QueryRow(ctx, "SELECT id::text, sku, name, price_cents, archived FROM products WHERE id = $1::uuid FOR UPDATE", id).
+	err := t.QueryRow(ctx, "SELECT id::text, sku, name, price_cents, archived FROM products WHERE workspace_id = $1::uuid AND id = $2::uuid FOR UPDATE", workspaceID, id).
 		Scan(&p.ID, &p.SKU, &p.Name, &p.PriceCents, &p.Archived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("Product")
@@ -210,10 +212,10 @@ func lockProduct(ctx context.Context, t pgx.Tx, id string) (lockedProduct, error
 func (s *Server) updateProduct(r *request) (result, error) {
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
 		ctx := r.Context()
-		if _, err := lockProduct(ctx, t, r.id()); err != nil {
+		if _, err := lockProduct(ctx, t, r.workspace(), r.id()); err != nil {
 			return result{}, err
 		}
-		p, err := getProduct(ctx, t, r.id())
+		p, err := getProduct(ctx, t, r.workspace(), r.id())
 		if err != nil {
 			return result{}, err
 		}
@@ -225,20 +227,20 @@ func (s *Server) updateProduct(r *request) (result, error) {
 			return result{}, conflict("The product has reserved stock. Fulfill or cancel its orders before archiving it")
 		}
 		_, err = t.Exec(ctx, `UPDATE products SET sku=$2, name=$3, description=$4, category=$5,
-			price_cents=$6, reorder_point=$7, archived=$8, updated_at=now() WHERE id=$1::uuid`,
-			r.id(), in.SKU, strings.TrimSpace(in.Name), in.Description, in.Category, in.PriceCents, in.ReorderPoint, in.Archived)
+			price_cents=$6, reorder_point=$7, archived=$8, updated_at=now() WHERE id=$1::uuid AND workspace_id=$9::uuid`,
+			r.id(), in.SKU, strings.TrimSpace(in.Name), in.Description, in.Category, in.PriceCents, in.ReorderPoint, in.Archived, r.workspace())
 		if err != nil {
 			return result{}, err
 		}
-		p, err = getProduct(ctx, t, r.id())
+		p, err = getProduct(ctx, t, r.workspace(), r.id())
 		return ok(p), err
 	})
 }
 
-func insertWarehouse(ctx context.Context, t pgx.Tx, in warehouseInput) (result, error) {
-	w, err := one[Warehouse](ctx, t, `INSERT INTO warehouses (code, name, location) VALUES ($1, $2, $3)
+func insertWarehouse(ctx context.Context, t pgx.Tx, workspaceID string, in warehouseInput) (result, error) {
+	w, err := one[Warehouse](ctx, t, `INSERT INTO warehouses (workspace_id, code, name, location) VALUES ($1::uuid, $2, $3, $4)
 		RETURNING id::text AS id, seq, code, name, location, created_at, updated_at`,
-		in.Code, strings.TrimSpace(in.Name), in.Location)
+		workspaceID, in.Code, strings.TrimSpace(in.Name), in.Location)
 	return result{status: http.StatusCreated, body: w}, err
 }
 
@@ -247,13 +249,13 @@ func (s *Server) createWarehouse(r *request) (result, error) {
 	if err := decode(r.body, &in); err != nil {
 		return result{}, err
 	}
-	return s.mutate(r, func(t pgx.Tx) (result, error) { return insertWarehouse(r.Context(), t, in) })
+	return s.mutate(r, func(t pgx.Tx) (result, error) { return insertWarehouse(r.Context(), t, r.workspace(), in) })
 }
 
 func (s *Server) updateWarehouse(r *request) (result, error) {
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
 		ctx := r.Context()
-		w, err := one[Warehouse](ctx, t, warehouseSelect+" WHERE id=$1::uuid FOR UPDATE", r.id())
+		w, err := one[Warehouse](ctx, t, warehouseSelect+" WHERE workspace_id=$1::uuid AND id=$2::uuid FOR UPDATE", r.workspace(), r.id())
 		if errors.Is(err, pgx.ErrNoRows) {
 			return result{}, notFound("Warehouse")
 		}
@@ -265,8 +267,8 @@ func (s *Server) updateWarehouse(r *request) (result, error) {
 			return result{}, err
 		}
 		w, err = one[Warehouse](ctx, t, `UPDATE warehouses SET code=$2, name=$3, location=$4, updated_at=now()
-			WHERE id=$1::uuid RETURNING id::text AS id, seq, code, name, location, created_at, updated_at`,
-			r.id(), in.Code, strings.TrimSpace(in.Name), in.Location)
+			WHERE id=$1::uuid AND workspace_id=$5::uuid RETURNING id::text AS id, seq, code, name, location, created_at, updated_at`,
+			r.id(), in.Code, strings.TrimSpace(in.Name), in.Location, r.workspace())
 		return ok(w), err
 	})
 }
@@ -276,7 +278,7 @@ func (s *Server) remove(r *request, table, label string) (result, error) {
 		return result{}, errors.New("unsupported table")
 	}
 	return s.mutate(r, func(t pgx.Tx) (result, error) {
-		tag, err := t.Exec(r.Context(), "DELETE FROM "+table+" WHERE id=$1::uuid", r.id())
+		tag, err := t.Exec(r.Context(), "DELETE FROM "+table+" WHERE workspace_id=$1::uuid AND id=$2::uuid", r.workspace(), r.id())
 		if err != nil {
 			return result{}, err
 		}

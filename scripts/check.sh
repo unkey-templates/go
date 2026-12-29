@@ -25,7 +25,7 @@ case "$1" in
   format) format_check ;;
   typecheck) go vet ./... ;;
   migrate) go run . migrate ;;
-  seed) go run . seed ;;
+  seed) go run . seed "${2:?usage: scripts/check.sh seed <workspace-id>}" ;;
   test) go test -race -count=1 ./... ;;
   build) build ;;
   smoke) go run ./scripts/smoke bin/stockroom ;;

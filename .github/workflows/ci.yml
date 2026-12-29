@@ -47,7 +47,6 @@ jobs:
       - name: Type check
         run: ./scripts/check.sh typecheck
       - run: ./scripts/check.sh migrate
-      - run: ./scripts/check.sh seed
       - run: ./scripts/check.sh test
       - run: ./scripts/check.sh build
 
@@ -79,6 +78,5 @@ jobs:
           cache: true
       - run: ./scripts/check.sh build
       - run: ./scripts/check.sh migrate
-      - run: ./scripts/check.sh seed
       - name: Start the server and check /, /healthz, /openapi.json, and /v1
         run: ./scripts/check.sh smoke

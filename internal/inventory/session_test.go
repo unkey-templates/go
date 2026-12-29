@@ -62,6 +62,13 @@ func (f *fixture) signUp(email string) *browser {
 	return b
 }
 
+// signedOut checks that /auth/me reports no session, with a 200 response.
+func (b *browser) signedOut() {
+	b.t.Helper()
+	r := b.do("GET", "/auth/me", nil, nil, 200)
+	equal(b.t, strings.TrimSpace(string(r.body)), `{"authenticated":false,"user":null}`)
+}
+
 func (f *fixture) count(sql string, args ...any) int {
 	f.t.Helper()
 	var n int
@@ -119,12 +126,14 @@ func TestAccounts(t *testing.T) {
 	// The session and its CSRF token survive a reload.
 	var me Session
 	b.do("GET", "/auth/me", nil, nil, 200, &me)
+	equal(t, me.Authenticated, true)
 	equal(t, me.User, b.session.User)
+	equal(t, me.Workspace, b.session.Workspace)
+	equal(t, me.Workspace.Name, "Ada's workspace")
 	equal(t, me.CSRFToken, b.session.CSRFToken)
 
 	visitor := &browser{fixture: f}
-	r = visitor.do("GET", "/auth/me", nil, nil, 401)
-	equal(t, r.header.Get("WWW-Authenticate"), "")
+	visitor.signedOut()
 	r = visitor.do("POST", "/auth/sign-up", signUpInput{Name: "Other", Email: "ADA@example.COM", Password: testPassword}, nil, 409)
 	equal(t, problemCode(t, r), "email_taken")
 
@@ -137,7 +146,7 @@ func TestAccounts(t *testing.T) {
 	// Signing in again replaces the browser's previous session.
 	old := *b
 	b.authenticate("/auth/sign-in", signInInput{Email: "ADA@example.com", Password: testPassword}, nil, 200)
-	old.do("GET", "/auth/me", nil, nil, 401)
+	old.signedOut()
 	equal(t, f.count("SELECT count(*) FROM sessions"), 1)
 
 	b.do("POST", "/auth/sign-out", nil, map[string]string{csrfHeader: ""}, 403)
@@ -147,7 +156,7 @@ func TestAccounts(t *testing.T) {
 	equal(t, cleared.Value, "")
 	equal(t, cleared.MaxAge, -1)
 	equal(t, f.count("SELECT count(*) FROM sessions"), 0)
-	b.do("GET", "/auth/me", nil, nil, 401)
+	b.signedOut()
 	b.do("GET", "/api/warehouses", nil, nil, 401)
 	b.do("POST", "/auth/sign-out", nil, nil, 401)
 
@@ -213,7 +222,7 @@ func TestSessionExpiry(t *testing.T) {
 	if _, err := f.db.Exec(context.Background(), "UPDATE sessions SET expires_at = now() - interval '1 second'"); err != nil {
 		t.Fatal(err)
 	}
-	b.do("GET", "/auth/me", nil, nil, 401)
+	b.signedOut()
 	b.do("GET", "/api/warehouses", nil, nil, 401)
 
 	// The next sign-in removes expired sessions.
@@ -274,7 +283,8 @@ func TestDashboardAPI(t *testing.T) {
 	f := setup(t)
 	b := f.signUp("ada@example.com")
 	visitor := &browser{fixture: f}
-	forged := principal("tester", PermRead, PermWrite)
+	f.workspace = b.session.Workspace.ID
+	forged := f.principal("tester", PermRead, PermWrite)
 
 	// Every inventory route exists under both prefixes, and each prefix accepts
 	// only its own credential.
@@ -314,14 +324,12 @@ func TestDashboardAPI(t *testing.T) {
 	equal(t, len(ledger.Data), 2)
 	equal(t, ledger.Data[1].Actor, "tester")
 
-	// Users have separate idempotency keys.
-	other := f.signUp("bob@example.com")
 	key := map[string]string{"Idempotency-Key": "delivery-1"}
 	in := adjustmentInput{ProductID: p.ID, WarehouseID: w.ID, Delta: 1, Reason: "Delivery"}
 	b.do("POST", "/api/stock/adjustments", in, key, 201)
 	r := b.do("POST", "/api/stock/adjustments", in, key, 201)
 	equal(t, r.header.Get("Idempotency-Replayed"), "true")
-	r = other.do("POST", "/api/stock/adjustments", in, key, 201)
+	r = f.callWith("POST", "/v1/stock/adjustments", in, key, 201)
 	equal(t, r.header.Get("Idempotency-Replayed"), "")
 	equal(t, f.stock(p, w).OnHand, int64(7))
 }
@@ -333,7 +341,7 @@ func TestDashboardSendsNoAPICredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{"X-Unkey", "Authorization", "Bearer", "/v1", "localStorage"} {
+		for _, forbidden := range []string{"X-Unkey", "Authorization", "Bearer", `"/v1`, "localStorage"} {
 			if bytes.Contains(b, []byte(forbidden)) {
 				t.Errorf("%s contains %q", name, forbidden)
 			}

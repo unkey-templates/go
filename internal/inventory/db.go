@@ -91,6 +91,10 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, log func(string)) error {
 	if err != nil {
 		return err
 	}
+	return applyMigrations(ctx, pool, ms, log)
+}
+
+func applyMigrations(ctx context.Context, pool *pgxpool.Pool, ms []migration, log func(string)) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(73412001)"); err != nil {
 			return err

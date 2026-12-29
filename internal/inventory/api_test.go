@@ -23,6 +23,8 @@ type fixture struct {
 	db     *pgxpool.Pool
 	server *Server
 	logs   *syncBuffer
+
+	workspace string // The workspace that send's default principal belongs to.
 }
 
 type syncBuffer struct {
@@ -41,11 +43,10 @@ func (b *syncBuffer) String() string {
 	return b.b.String()
 }
 
-func setup(t *testing.T) *fixture {
+func testDatabaseURL(t *testing.T) (name, raw string) {
 	t.Helper()
-	ctx := context.Background()
-	raw := os.Getenv("TEST_DATABASE_URL")
-	name := "TEST_DATABASE_URL"
+	raw = os.Getenv("TEST_DATABASE_URL")
+	name = "TEST_DATABASE_URL"
 	if raw == "" {
 		raw = os.Getenv("DATABASE_URL")
 		name = "DATABASE_URL"
@@ -53,6 +54,48 @@ func setup(t *testing.T) *fixture {
 	if raw == "" {
 		t.Fatal("TEST_DATABASE_URL or DATABASE_URL must point to a real Postgres database")
 	}
+	return name, raw
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	name, raw := testDatabaseURL(t)
+	db := openTestSchema(t, name, raw)
+	if err := Migrate(ctx, db, nil); err != nil {
+		t.Fatal(err)
+	}
+	logs := &syncBuffer{}
+	s, err := New(db, slog.New(slog.NewJSONHandler(logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, db: db, server: s, logs: logs}
+	f.workspace = f.newWorkspace()
+	return f
+}
+
+// newWorkspace creates a workspace without an account, for tests that only use /v1.
+func (f *fixture) newWorkspace() string {
+	f.t.Helper()
+	var id string
+	if err := f.db.QueryRow(context.Background(), "INSERT INTO workspaces (name) VALUES ('Test') RETURNING id::text").Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+// in returns a fixture whose default principal belongs to another workspace.
+func (f *fixture) in(workspace string) *fixture {
+	other := *f
+	other.workspace = workspace
+	return &other
+}
+
+// openTestSchema returns a pool on a new, empty schema that is dropped after the test.
+func openTestSchema(t *testing.T, name, raw string) *pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
 	admin, err := Open(ctx, name, raw, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -78,24 +121,18 @@ func setup(t *testing.T) *fixture {
 		}
 		admin.Close()
 	})
-	if err := Migrate(ctx, db, nil); err != nil {
-		t.Fatal(err)
-	}
-	logs := &syncBuffer{}
-	s, err := New(db, slog.New(slog.NewJSONHandler(logs, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &fixture{t: t, db: db, server: s, logs: logs}
+	return db
 }
 
-func principal(subject string, permissions ...string) string {
+// principal is the header that the gateway sends for a key without an identity
+// whose metadata names this fixture's workspace.
+func (f *fixture) principal(subject string, permissions ...string) string {
 	if permissions == nil {
 		permissions = []string{}
 	}
 	b, _ := json.Marshal(map[string]any{
 		"version": "v1", "subject": subject,
-		"source": map[string]any{"key": map[string]any{"keyId": "key_test", "keySpaceId": "ks_test", "permissions": permissions}},
+		"source": map[string]any{"key": map[string]any{"keyId": "key_test", "keySpaceId": "ks_test", "permissions": permissions, "meta": map[string]any{"workspaceId": f.workspace}}},
 	})
 	return string(b)
 }
@@ -123,7 +160,7 @@ func (f *fixture) send(method, path string, body any, headers map[string]string)
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
-	r.Header.Set("X-Unkey-Principal", principal("tester", PermRead, PermWrite))
+	r.Header.Set("X-Unkey-Principal", f.principal("tester", PermRead, PermWrite))
 	for k, v := range headers {
 		if v == "" {
 			r.Header.Del(k)
@@ -359,7 +396,7 @@ func TestIdempotency(t *testing.T) {
 
 	in.Delta = 4
 	f.callWith("POST", "/v1/stock/adjustments", in, h, 409)
-	other := map[string]string{"Idempotency-Key": "delivery-1", "X-Unkey-Principal": principal("someone-else", PermRead, PermWrite)}
+	other := map[string]string{"Idempotency-Key": "delivery-1", "X-Unkey-Principal": f.principal("someone-else", PermRead, PermWrite)}
 	f.callWith("POST", "/v1/stock/adjustments", in, other, 201)
 	equal(t, f.stock(p, w).OnHand, int64(7))
 
