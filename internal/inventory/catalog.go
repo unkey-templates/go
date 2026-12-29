@@ -59,12 +59,12 @@ func (s *Server) catalogRoutes() []*route {
 	pp["archived"] = boolean()
 	return []*route{
 		{
-			method: "POST", path: "/v1/products", summary: "Create a product", tag: "Products", operationID: "createProduct",
+			method: "POST", path: "/products", summary: "Create a product", tag: "Products", operationID: "createProduct",
 			permission: PermWrite, input: object([]string{"sku", "name", "priceCents"}, productFields()),
 			response: Product{}, status: 201, idempotent: true, handle: s.createProduct,
 		},
 		{
-			method: "GET", path: "/v1/products", summary: "List products with total stock across warehouses", tag: "Products", operationID: "listProducts",
+			method: "GET", path: "/products", summary: "List products with total stock across warehouses", tag: "Products", operationID: "listProducts",
 			permission: PermRead, response: Page[Product]{}, status: 200, handle: s.listProducts,
 			query: pagination(
 				filter("q", "Case-insensitive search in SKU and name.", str(1, 160)),
@@ -74,7 +74,7 @@ func (s *Server) catalogRoutes() []*route {
 			),
 		},
 		{
-			method: "GET", path: "/v1/products/{id}", summary: "Get a product", tag: "Products", operationID: "getProduct",
+			method: "GET", path: "/products/{id}", summary: "Get a product", tag: "Products", operationID: "getProduct",
 			permission: PermRead, response: Product{}, status: 200,
 			handle: func(r *request) (result, error) {
 				p, err := getProduct(r.Context(), s.db, r.id())
@@ -82,21 +82,21 @@ func (s *Server) catalogRoutes() []*route {
 			},
 		},
 		{
-			method: "PATCH", path: "/v1/products/{id}", summary: "Update, archive, or restore a product", tag: "Products", operationID: "updateProduct",
+			method: "PATCH", path: "/products/{id}", summary: "Update, archive, or restore a product", tag: "Products", operationID: "updateProduct",
 			permission: PermWrite, input: patchObject(pp), response: Product{}, status: 200, handle: s.updateProduct,
 		},
 		{
-			method: "DELETE", path: "/v1/products/{id}", summary: "Delete a product that has no stock history", tag: "Products", operationID: "deleteProduct",
+			method: "DELETE", path: "/products/{id}", summary: "Delete a product that has no stock history", tag: "Products", operationID: "deleteProduct",
 			permission: PermWrite, status: 204,
 			handle: func(r *request) (result, error) { return s.remove(r, "products", "Product") },
 		},
 		{
-			method: "POST", path: "/v1/warehouses", summary: "Create a warehouse", tag: "Warehouses", operationID: "createWarehouse",
+			method: "POST", path: "/warehouses", summary: "Create a warehouse", tag: "Warehouses", operationID: "createWarehouse",
 			permission: PermWrite, input: object([]string{"code", "name"}, warehouseFields()),
 			response: Warehouse{}, status: 201, idempotent: true, handle: s.createWarehouse,
 		},
 		{
-			method: "GET", path: "/v1/warehouses", summary: "List warehouses", tag: "Warehouses", operationID: "listWarehouses",
+			method: "GET", path: "/warehouses", summary: "List warehouses", tag: "Warehouses", operationID: "listWarehouses",
 			permission: PermRead, response: Page[Warehouse]{}, status: 200,
 			query: pagination(filter("q", "Case-insensitive search in code, name, and location.", str(1, 120))),
 			handle: func(r *request) (result, error) {
@@ -108,7 +108,7 @@ func (s *Server) catalogRoutes() []*route {
 			},
 		},
 		{
-			method: "GET", path: "/v1/warehouses/{id}", summary: "Get a warehouse", tag: "Warehouses", operationID: "getWarehouse",
+			method: "GET", path: "/warehouses/{id}", summary: "Get a warehouse", tag: "Warehouses", operationID: "getWarehouse",
 			permission: PermRead, response: Warehouse{}, status: 200,
 			handle: func(r *request) (result, error) {
 				w, err := getWarehouse(r.Context(), s.db, r.id())
@@ -116,11 +116,11 @@ func (s *Server) catalogRoutes() []*route {
 			},
 		},
 		{
-			method: "PATCH", path: "/v1/warehouses/{id}", summary: "Update a warehouse", tag: "Warehouses", operationID: "updateWarehouse",
+			method: "PATCH", path: "/warehouses/{id}", summary: "Update a warehouse", tag: "Warehouses", operationID: "updateWarehouse",
 			permission: PermWrite, input: patchObject(warehouseFields()), response: Warehouse{}, status: 200, handle: s.updateWarehouse,
 		},
 		{
-			method: "DELETE", path: "/v1/warehouses/{id}", summary: "Delete a warehouse that has no stock history or orders", tag: "Warehouses", operationID: "deleteWarehouse",
+			method: "DELETE", path: "/warehouses/{id}", summary: "Delete a warehouse that has no stock history or orders", tag: "Warehouses", operationID: "deleteWarehouse",
 			permission: PermWrite, status: 204,
 			handle: func(r *request) (result, error) { return s.remove(r, "warehouses", "Warehouse") },
 		},

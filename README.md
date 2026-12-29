@@ -1,12 +1,29 @@
 # Stockroom: Inventory and Order Management (Go)
 
-Stockroom is a fork-ready Go web application and REST API for managing products, warehouses, stock transfers, and orders. Creating an order reserves every item in one Postgres transaction, so concurrent orders can't sell the same units. Every stock change is recorded in a ledger with the caller who made it. The same static binary serves the dashboard and the API.
+Stockroom is a fork-ready Go web application and REST API for managing products, warehouses, stock transfers, and orders. Creating an order reserves every item in one Postgres transaction, so concurrent orders can't sell the same units. Every stock change is recorded in a ledger with the user or API caller who made it. The same static binary serves the dashboard and the API.
 
 > **Screenshot:** TODO add a screenshot of the Stockroom dashboard.
 >
 > **Live demo:** TODO add the live demo URL.
 
-The app uses Go's standard library HTTP server and the pgx Postgres driver. The dashboard is embedded HTML, CSS, and JavaScript, with no frontend build step. On Unkey, the gateway verifies Unkey API keys for `/v1` and forwards the caller in `X-Unkey-Principal`. This app does not store API keys.
+The app uses Go's standard library HTTP server and the pgx Postgres driver. The dashboard is embedded HTML, CSS, and JavaScript, with no frontend build step. Opening `/` shows a public, read-only demo with sample data that is built into the binary. It needs no account and never reads the database.
+
+## Authentication
+
+| Routes | Who uses them | Credential |
+| --- | --- | --- |
+| `/api/...` | The dashboard | Session cookie from signing in with email and password |
+| `/v1/...` | Scripts and integrations | Unkey API key, verified by the Unkey gateway |
+
+Both route sets run the same inventory handlers on the same data. Neither accepts the other's credential: `/api` ignores `X-Unkey-Principal`, and `/v1` ignores session cookies.
+
+**Dashboard accounts.** Passwords are hashed with bcrypt (cost 12). A session lasts 7 days, and signing out deletes it. Postgres stores only the SHA-256 hash of the session token. The cookie is `HttpOnly` and `SameSite=Lax`, and it is `Secure` with a `__Host-` name prefix on HTTPS. Requests that change data must come from the same origin and send the session's CSRF token in `X-CSRF-Token`.
+
+**API keys.** Unkey issues and verifies the keys, and this app never reads or stores them. The gateway's Key Auth policy forwards the verified caller in `X-Unkey-Principal`, and the app checks its `inventory.read` and `inventory.write` permissions. Without that header, `/v1` returns 401.
+
+> **Set Key Auth on `/v1` in both production and preview.** With no policy, `/v1` rejects every request. See [Key Auth on the v1 routes](#key-auth-on-the-v1-routes).
+
+**Anyone who can open the app can create an account, and every account can read and change the shared inventory.** Before you store real data, decide who may sign up. For example, check the email domain in `signUp` in `internal/inventory/session.go`. The app doesn't verify email addresses or reset passwords.
 
 ## Deploy to Unkey
 
@@ -18,10 +35,10 @@ The server exits on boot without `DATABASE_URL`, so the first deployment may fai
 2. In **App settings** > **Environments**, set **Health check path** to `/healthz` on production and preview. In **App settings** > **Advanced**, set the OpenAPI spec path to `/openapi.json`.
 3. Connect PlanetScale Postgres (below).
 4. Run the migrations (below).
-5. Add Key Auth on the `/v1` routes (below).
-6. On the app's **Deployments** page, choose **Create deployment** for production.
+5. Add Key Auth on the `/v1` routes for production and preview (below).
+6. On the app's **Deployments** page, choose **Create deployment** for production, and for preview if you use it.
 
-When the deployment reaches `ready`, the deployment page shows your `unkey.app` domain. Open it and enter an Unkey API key with `inventory.read` and `inventory.write` permissions. The dashboard keeps the key in memory only.
+When the deployment reaches `ready`, the deployment page shows your `unkey.app` domain. Open it, look around the demo, and choose **Create account** to open the live dashboard.
 
 ### Connect PlanetScale Postgres
 
@@ -40,7 +57,7 @@ go run . migrate
 go run . seed   # optional sample data
 ```
 
-Neither starting the server nor building the app runs migrations. Run the migrations against the preview branch too.
+Neither starting the server nor building the app runs migrations. Run the migrations against the preview branch too. The dashboard can't create accounts until `0002_auth.sql` has been applied.
 
 `go run . seed` inserts two warehouses, six products, opening stock, and two orders. It runs once per database. Running it again leaves existing data unchanged.
 
@@ -75,24 +92,40 @@ unkey deployments create --project=stockroom --app=web --environment=production
 
 ### Key Auth on the v1 routes
 
-Create a keyspace and API keys with `inventory.read` and `inventory.write` permissions in Unkey. Attach a Key Auth gateway policy to `/v1/`. Repeat for the preview environment if you use previews.
+Create a keyspace and API keys with `inventory.read` and `inventory.write` permissions in Unkey. Attach a Key Auth gateway policy to `/v1/` in both production and preview:
 
 ```bash
 POLICY='[{"name":"Key auth for /v1","enabled":true,"match":[{"path":{"path":{"prefix":"/v1/"}}}],"keyauth":{"keyspaces":["<keyspace id>"],"locations":[{"bearer":{}}],"credits":0}}]'
 
-unkey gateway policies set --project=stockroom --app=web --environment=production --policies "$POLICY"
+for env in production preview; do
+  unkey gateway policies set --project=stockroom --app=web --environment=$env --policies "$POLICY"
+done
 ```
 
-The gateway verifies the key, strips client-supplied `X-Unkey-*` headers, and forwards the verified caller in `X-Unkey-Principal`. This command replaces the environment's policy set, so include any existing policies you want to keep. To rate limit callers or validate requests at the gateway, add more Unkey gateway policies and redeploy. Optional gateway [OpenAPI validation](https://www.unkey.com/docs/compute/gateway/openapi-validation) reads the same `/openapi.json` document.
+The gateway verifies the key, strips client-supplied `X-Unkey-*` headers, and forwards the verified caller in `X-Unkey-Principal`. This command replaces the environment's policy set, so include any existing policies you want to keep. Policy changes apply to new deployments, so deploy each environment again afterward.
+
+Match only `/v1/`. The dashboard, `/auth/`, and `/api/` use sessions, so a Key Auth policy on them would lock people out.
+
+To slow down password guessing and automated sign-ups, add a Rate Limit policy for `/auth/` by client IP to the same `POLICY` list:
+
+```json
+{"name":"Rate limit account requests","enabled":true,"match":[{"path":{"path":{"prefix":"/auth/sign-"}}}],"ratelimit":{"limit":10,"windowMs":60000,"identifiers":[{"remoteIp":{}}]}}
+```
+
+Optional gateway [OpenAPI validation](https://www.unkey.com/docs/compute/gateway/openapi-validation) reads the same `/openapi.json` document.
 
 ## API
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/` | Stockroom dashboard. |
+| GET | `/` | Public demo, or the live dashboard when signed in. |
 | GET | `/healthz` | Process health and Postgres status. Returns 200 while the process can serve. |
-| GET | `/openapi.json` | OpenAPI 3.1 specification. |
+| GET | `/openapi.json` | OpenAPI 3.1 specification for `/v1`. |
 | GET | `/docs` | Interactive Scalar API reference. |
+| POST | `/auth/sign-up` | Create an account and start a session. |
+| POST | `/auth/sign-in` | Start a session. |
+| POST | `/auth/sign-out` | End the session. |
+| GET | `/auth/me` | The signed-in user and CSRF token, or 401. |
 | GET, POST | `/v1/products` | List or create products. Filter by `q`, `category`, `lowStock`, and `archived`. |
 | GET, PATCH, DELETE | `/v1/products/{id}` | Read, update, archive, or delete an unused product. |
 | GET, POST | `/v1/warehouses` | List or create warehouses. |
@@ -108,7 +141,9 @@ The gateway verifies the key, strips client-supplied `X-Unkey-*` headers, and fo
 | GET | `/v1/summary` | Inventory totals. |
 | GET | `/v1/reports/stock.csv` | Download stock levels as CSV. |
 
-Prices are integer US cents. Every caller with access to a deployment sees the same inventory. GET requests need `inventory.read`, and other requests need `inventory.write`. To archive a product, send `{"archived": true}` in a PATCH request.
+The dashboard uses the same inventory routes under `/api` in place of `/v1`. They are not in the OpenAPI document. Use `/v1` for integrations.
+
+Prices are integer US cents. Every user and API key sees the same inventory. On `/v1`, GET requests need `inventory.read`, and other requests need `inventory.write`. To archive a product, send `{"archived": true}` in a PATCH request.
 
 List responses look like `{ "data": [], "nextCursor": null, "hasMore": false }`. Pass `nextCursor` as `cursor` to get the next page. `limit` defaults to 20 and maxes out at 100.
 
@@ -139,16 +174,16 @@ go run . seed
 go run .
 ```
 
-Open `http://127.0.0.1:3000/`, expand **Local development**, and choose **Open with local development access**. The API reference is at `http://127.0.0.1:3000/docs`.
+Open `http://127.0.0.1:3000/`, choose **Create account**, and sign up with any email address and a password of at least 8 characters. Local sign-in works exactly as it does in production. The API reference is at `http://127.0.0.1:3000/docs`.
 
-When running locally without the Unkey gateway, pass `X-Unkey-Principal` directly:
+There is no Unkey gateway on your machine, so `/v1` returns 401 unless you send the header the gateway would add. To try `/v1` from a terminal:
 
 ```bash
 curl -sS "http://127.0.0.1:3000/v1/products" \
   -H 'X-Unkey-Principal: {"version":"v1","subject":"user_local","source":{"key":{"keyId":"key_local","keySpaceId":"ks_local","name":"Local","roles":[],"permissions":["inventory.read","inventory.write"]}}}'
 ```
 
-The app trusts this header because the Unkey gateway sets it. Don't expose the server directly to untrusted clients.
+On Unkey, the gateway removes any `X-Unkey-*` header a client sends, so callers can't forge this one. If you host the app elsewhere, don't expose it directly to untrusted clients.
 
 ## Environment variables
 
@@ -171,7 +206,9 @@ internal/inventory/
   migrations/                   # Embedded SQL migrations, applied only by the migrate command
   config.go                     # Environment configuration
   db.go                         # pgx pool, PgBouncer-compatible queries, migrations
-  auth.go                       # X-Unkey-Principal parsing and permission checks
+  auth.go                       # /v1: X-Unkey-Principal parsing and permission checks
+  session.go                    # /auth and /api: accounts, sessions, cookies, CSRF checks
+  demo.go                       # Read-only sample data for the public demo
   validation.go                 # Input validation using the schemas published as OpenAPI
   errors.go                     # Typed errors and RFC 9457 responses
   server.go                     # Routing, JSON request logs, pagination, public routes
@@ -206,7 +243,7 @@ go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 ./scripts/check.sh smoke
 ```
 
-Tests create and drop an isolated schema for each test and fail if no database is configured. Set `TEST_DATABASE_URL` to use a different database for tests. The smoke test creates and deletes one product, so run it against a development database.
+Tests create and drop an isolated schema for each test and fail if no database is configured. Set `TEST_DATABASE_URL` to use a different database for tests. The smoke test creates and deletes a product and a warehouse, and leaves one test account behind, so run it against a development database.
 
 To change the schema, add a new numbered file to `internal/inventory/migrations/`. Don't edit a migration that has already been applied: the migrator checks its checksum. To inspect the OpenAPI document without a database, run `go run . openapi`.
 
@@ -233,9 +270,9 @@ unkey healthcheck https://<your-domain>.unkey.app/openapi.json
 unkey healthcheck https://<your-domain>.unkey.app/docs
 ```
 
-A request to `/v1/products` without an API key must return 401.
+Without credentials, `/v1/products` and `/api/products` must both return 401.
 
-**Rules for changes.** Keep `/healthz` returning 200 while the process can serve, with `database` reporting `up` or `down`. Unkey restarts instances that fail the health check, and a restart doesn't fix the database. Keep the server listening on `0.0.0.0` and `PORT`. Add API routes to the route lists in `catalog.go`, `stock.go`, or `orders.go` so the OpenAPI document includes them. Any transaction that changes stock must lock the affected product rows first, in sorted ID order, and write the ledger through `recordChange`. Don't add an API key table or a custom rate limiter. The Unkey gateway verifies Unkey API keys.
+**Rules for changes.** Keep `/healthz` returning 200 while the process can serve, with `database` reporting `up` or `down`. Unkey restarts instances that fail the health check, and a restart doesn't fix the database. Keep the server listening on `0.0.0.0` and `PORT`. Add API routes to the route lists in `catalog.go`, `stock.go`, or `orders.go` without the `/v1` or `/api` prefix. Each route is then served under both and added to the OpenAPI document. Any transaction that changes stock must lock the affected product rows first, in sorted ID order, and write the ledger through `recordChange`. Don't add an API key table or a custom rate limiter. The Unkey gateway does both. Never read `X-Unkey-Principal` on `/api` or cookies on `/v1`, never send `X-Unkey-*` headers from the browser, and don't add a sign-in bypass for local development.
 
 ## License
 

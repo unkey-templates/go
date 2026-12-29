@@ -21,8 +21,7 @@ func (s *Server) mutate(r *request, fn func(pgx.Tx) (result, error)) (result, er
 		if key == "" {
 			return fn(t)
 		}
-		p := principalFrom(ctx)
-		scopeBytes, _ := json.Marshal([]string{p.KeySpaceID, p.Subject})
+		scopeBytes, _ := json.Marshal(callerFrom(ctx).scope)
 		scope := string(scopeBytes)
 		if _, err := t.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", scope+"\n"+key); err != nil {
 			return result{}, err

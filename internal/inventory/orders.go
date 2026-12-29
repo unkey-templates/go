@@ -26,7 +26,7 @@ type orderInput struct {
 func (s *Server) orderRoutes() []*route {
 	return []*route{
 		{
-			method: "POST", path: "/v1/orders", summary: "Create an order and reserve all of its items", tag: "Orders", operationID: "createOrder",
+			method: "POST", path: "/orders", summary: "Create an order and reserve all of its items", tag: "Orders", operationID: "createOrder",
 			permission: PermWrite, response: Order{}, status: 201, idempotent: true, handle: s.createOrder,
 			input: object([]string{"reference", "customer", "warehouseId", "items"}, map[string]schema{
 				"reference":   pattern(1, 64, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"),
@@ -39,7 +39,7 @@ func (s *Server) orderRoutes() []*route {
 			}),
 		},
 		{
-			method: "GET", path: "/v1/orders", summary: "List orders", tag: "Orders", operationID: "listOrders",
+			method: "GET", path: "/orders", summary: "List orders", tag: "Orders", operationID: "listOrders",
 			permission: PermRead, response: Page[Order]{}, status: 200, handle: s.listOrders,
 			query: pagination(
 				filter("status", "Order status.", enum("reserved", "fulfilled", "cancelled")),
@@ -48,7 +48,7 @@ func (s *Server) orderRoutes() []*route {
 			),
 		},
 		{
-			method: "GET", path: "/v1/orders/{id}", summary: "Get an order", tag: "Orders", operationID: "getOrder",
+			method: "GET", path: "/orders/{id}", summary: "Get an order", tag: "Orders", operationID: "getOrder",
 			permission: PermRead, response: Order{}, status: 200,
 			handle: func(r *request) (result, error) {
 				o, err := tx(r.Context(), s, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(t pgx.Tx) (Order, error) {
@@ -58,12 +58,12 @@ func (s *Server) orderRoutes() []*route {
 			},
 		},
 		{
-			method: "POST", path: "/v1/orders/{id}/fulfill", summary: "Ship a reserved order and deduct its stock", tag: "Orders", operationID: "fulfillOrder",
+			method: "POST", path: "/orders/{id}/fulfill", summary: "Ship a reserved order and deduct its stock", tag: "Orders", operationID: "fulfillOrder",
 			permission: PermWrite, response: Order{}, status: 200,
 			handle: func(r *request) (result, error) { return s.finishOrder(r, "fulfilled") },
 		},
 		{
-			method: "POST", path: "/v1/orders/{id}/cancel", summary: "Cancel a reserved order and release its stock", tag: "Orders", operationID: "cancelOrder",
+			method: "POST", path: "/orders/{id}/cancel", summary: "Cancel a reserved order and release its stock", tag: "Orders", operationID: "cancelOrder",
 			permission: PermWrite, response: Order{}, status: 200,
 			handle: func(r *request) (result, error) { return s.finishOrder(r, "cancelled") },
 		},

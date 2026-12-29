@@ -1,11 +1,6 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const localPrincipal = JSON.stringify({
-  version: "v1",
-  subject: "user_local",
-  source: { key: { keyId: "key_local", keySpaceId: "ks_local", name: "Local", roles: [], permissions: ["inventory.read", "inventory.write"] } }
-});
 const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (cents) => currency.format(cents / 100);
 const titles = { products: "Products", stock: "Stock", orders: "Orders", movements: "Activity", warehouses: "Warehouses" };
@@ -14,8 +9,9 @@ const movementNames = {
   reserve: "Reserved", release: "Released", ship: "Shipped"
 };
 
-let auth = null;
-let demo = false;
+// The signed-in user and CSRF token, or null while showing the public demo.
+// The session itself is an HttpOnly cookie that this script can't read.
+let session = null;
 let view = "products";
 let filters = {};
 let cursor = null;
@@ -39,11 +35,11 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-const base = () => (demo ? "/demo" : "/v1");
+const base = () => (session ? "/api" : "/demo");
 
 async function request(path, options = {}) {
-  if (!auth && !demo) throw new Error("Connect to open inventory.");
-  const headers = { ...(auth || {}) };
+  const headers = {};
+  if (session && options.method && options.method !== "GET") headers["X-CSRF-Token"] = session.csrfToken;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.key) headers["Idempotency-Key"] = options.key;
   const response = await fetch(path, {
@@ -61,6 +57,10 @@ async function request(path, options = {}) {
       }
     } catch (_) {
       // Keep the HTTP status when the gateway returns a non-JSON error.
+    }
+    if (response.status === 401 && path.startsWith("/api/") && session) {
+      setSession(null, "#sign-in");
+      $("sign-in-error").textContent = message;
     }
     throw new Error(message);
   }
@@ -109,79 +109,86 @@ function showError(err) {
   $("list-error").textContent = err.message;
 }
 
-async function connect(headers) {
-  demo = false;
-  auth = headers;
-  $("connect-error").textContent = "";
-  try {
-    const summary = await api(base() + "/summary");
-    $("api-key").value = "";
-    $("connect").hidden = true;
-    $("app").hidden = false;
-    $("disconnect").hidden = false;
-    $("disconnect").textContent = "Disconnect";
-    $("demo-banner").hidden = true;
-    renderSummary(summary);
-    changeView("products");
-  } catch (err) {
-    auth = null;
-    $("connect-error").textContent = err.message;
-  }
-}
-
-function disconnect() {
+// Switches between the demo and an account, and drops everything loaded for the previous one.
+function setSession(next, hash) {
+  session = next;
   generation++;
-  auth = null;
   rows = [];
   $("tbody").replaceChildren();
   $("summary").replaceChildren();
   if ($("dialog").open) $("dialog").close();
   $("dialog-body").replaceChildren();
-  startDemo();
+  history.replaceState(null, "", hash || "/");
+  render();
 }
 
-// The demo opens the dashboard on sample data, with no API key.
-async function startDemo() {
-  demo = true;
-  auth = null;
-  $("connect-error").textContent = "";
-  $("api-key").value = "";
+// Shows the sign-in form, the sign-up form, or the dashboard.
+function render() {
+  const form = session ? null : { "#sign-in": "sign-in", "#sign-up": "sign-up" }[location.hash];
+  for (const name of ["sign-in", "sign-up"]) {
+    $(name + "-view").hidden = form !== name;
+    $(name + "-form").reset();
+    $(name + "-error").textContent = "";
+  }
+  $("app").hidden = Boolean(form);
+  $("demo-banner").hidden = Boolean(session || form);
+  $("nav-sign-in").hidden = Boolean(session || form);
+  $("account").hidden = !session;
+  $("sign-out").hidden = !session;
+  $("account-name").textContent = session ? session.user.name : "";
+  $("account-email").textContent = session ? session.user.email : "";
+  if (form) {
+    $(form + "-form").querySelector("input").focus();
+    return;
+  }
+  loadSummary();
+  changeView("products");
+}
+
+function accountForm(name) {
+  const form = $(name + "-form");
+  const submit = form.querySelector("button");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $(name + "-error").textContent = "";
+    submit.disabled = true;
+    try {
+      setSession(await api("/auth/" + name, { method: "POST", body: Object.fromEntries(new FormData(form)) }));
+    } catch (err) {
+      $(name + "-error").textContent = err.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+async function signOut() {
+  $("sign-out").disabled = true;
   try {
-    const summary = await api("/demo/summary");
-    $("connect").hidden = true;
-    $("app").hidden = false;
-    $("demo-banner").hidden = false;
-    $("disconnect").hidden = false;
-    $("disconnect").textContent = "Use an API key";
-    renderSummary(summary);
-    changeView("products");
+    const response = await fetch("/auth/sign-out", { method: "POST", headers: { "X-CSRF-Token": session.csrfToken } });
+    // 401 means that the session had already ended.
+    if (!response.ok && response.status !== 401) throw new Error("Could not sign out. Reload the page and try again.");
+    setSession(null);
   } catch (err) {
-    demo = false;
-    $("app").hidden = true;
-    $("demo-banner").hidden = true;
-    $("connect").hidden = false;
-    $("connect-error").textContent = err.message;
+    showError(err);
+  } finally {
+    $("sign-out").disabled = false;
   }
 }
 
-function showConnect() {
-  generation++;
-  $("app").hidden = true;
-  $("demo-banner").hidden = true;
-  $("connect").hidden = false;
-  $("disconnect").hidden = true;
-  $("api-key").focus();
+async function start() {
+  try {
+    session = await api("/auth/me");
+  } catch (_) {
+    session = null;
+  }
+  if (session) history.replaceState(null, "", "/");
+  render();
 }
 
-function demoReadOnly() {
-  if (!demo) return false;
-  toast("The demo is read-only. Use an API key to change inventory.");
-  return true;
-}
-
-function guardedDisconnect() {
-  if (demo) showConnect();
-  else disconnect();
+// Wraps an action that changes data, which the demo doesn't allow.
+function edit(action) {
+  return () => session ? action() : toast("The demo is read-only. Create an account to change inventory.");
 }
 
 function renderSummary(s) {
@@ -193,14 +200,18 @@ function renderSummary(s) {
   ].map(([label, value]) => el("div", { class: "stat" }, el("span", {}, label), el("strong", {}, value))));
 }
 
-async function refresh() {
-  const current = generation;
+async function loadSummary() {
+  const owner = session;
   try {
     const summary = await api(base() + "/summary");
-    if (current === generation) renderSummary(summary);
+    if (owner === session) renderSummary(summary);
   } catch (err) {
-    if (current === generation) showError(err);
+    if (owner === session) showError(err);
   }
+}
+
+async function refresh() {
+  await loadSummary();
   await load(false);
 }
 
@@ -247,10 +258,10 @@ function renderFilters() {
   }
   form.append(el("span", { class: "spacer" }));
   if (view === "stock") {
-    form.append(button("Adjust stock", stockForm, "primary"), button("Transfer stock", transferForm));
+    form.append(button("Adjust stock", edit(stockForm), "primary"), button("Transfer stock", edit(transferForm)));
   }
-  if (view === "orders") form.append(button("New order", orderForm, "primary"));
-  if (view === "warehouses") form.append(button("Add warehouse", () => warehouseForm(), "primary"));
+  if (view === "orders") form.append(button("New order", edit(orderForm), "primary"));
+  if (view === "warehouses") form.append(button("Add warehouse", edit(() => warehouseForm()), "primary"));
 }
 
 async function load(more) {
@@ -295,7 +306,7 @@ function renderTable() {
       cells = (p) => [
         two(p.name, p.sku), p.category, money(p.priceCents), p.onHand, p.available,
         p.archived ? badge("Archived", "neutral") : p.lowStock ? badge("Low stock", "warn") : badge("In stock"),
-        [button("Edit", () => productForm(p), "link"), button("Stock", () => showStock(p), "link")]
+        [button("Edit", edit(() => productForm(p)), "link"), button("Stock", () => showStock(p), "link")]
       ];
       break;
     case "stock":
@@ -317,7 +328,7 @@ function renderTable() {
       break;
     case "warehouses":
       columns = ["Warehouse", "Code", "Location", ""];
-      cells = (w) => [el("strong", {}, w.name), w.code, w.location || "Not specified", [button("Edit", () => warehouseForm(w), "link")]];
+      cells = (w) => [el("strong", {}, w.name), w.code, w.location || "Not specified", [button("Edit", edit(() => warehouseForm(w)), "link")]];
       break;
   }
   $("thead").replaceChildren(el("tr", {}, columns.map((c) => el("th", { scope: "col" }, c || el("span", {}, "Actions")))));
@@ -394,7 +405,7 @@ function cents(value) {
   return Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
 }
 
-function productFormUnguarded(p = null) {
+function productForm(p = null) {
   const fields = [
     field("sku", "SKU", { value: p?.sku, pattern: "[A-Z0-9][A-Z0-9_\\-]{0,63}", maxLength: "64" }),
     field("name", "Name", { value: p?.name, maxLength: "160" }),
@@ -417,7 +428,7 @@ function productFormUnguarded(p = null) {
   }, !p);
 }
 
-function warehouseFormUnguarded(w = null) {
+function warehouseForm(w = null) {
   formDialog(w ? "Edit warehouse" : "Add warehouse", w ? "Save changes" : "Create warehouse", [
     field("code", "Code", { value: w?.code, pattern: "[A-Z0-9][A-Z0-9_\\-]{0,31}", maxLength: "32" }),
     field("name", "Name", { value: w?.name, maxLength: "120" }),
@@ -438,7 +449,7 @@ function requireLookups(data) {
   if (!data.products.length || !data.warehouses.length) throw new Error("Create at least one product and one warehouse first.");
 }
 
-async function stockFormUnguarded() {
+async function stockForm() {
   const data = await lookups();
   requireLookups(data);
   formDialog("Adjust stock", "Record adjustment", [
@@ -449,7 +460,7 @@ async function stockFormUnguarded() {
   ], (v) => ({ path: base() + "/stock/adjustments", body: { productId: v.productId, warehouseId: v.warehouseId, delta: Number(v.delta), reason: v.reason } }));
 }
 
-async function transferFormUnguarded() {
+async function transferForm() {
   const data = await lookups();
   requireLookups(data);
   if (data.warehouses.length < 2) throw new Error("Create a second warehouse to transfer stock.");
@@ -462,7 +473,7 @@ async function transferFormUnguarded() {
   ], (v) => ({ path: base() + "/stock/transfers", body: { ...v, quantity: Number(v.quantity) } }));
 }
 
-async function orderFormUnguarded() {
+async function orderForm() {
   const data = await lookups();
   requireLookups(data);
   if (!data.active.length) throw new Error("Create an active product first.");
@@ -507,7 +518,7 @@ async function orderDetails(initial) {
   ];
   if (o.notes) content.push(el("p", { class: "muted" }, o.notes));
   content.push(error);
-  if (o.status === "reserved" && !demo) {
+  if (o.status === "reserved" && session) {
     const finish = (action, label, kind) => {
       const b = button(label, async () => {
         b.disabled = true;
@@ -544,21 +555,15 @@ async function showStock(p) {
   openDialog(p.name, list);
 }
 
-$("connect-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const key = $("api-key").value.trim();
-  if (key) connect({ Authorization: "Bearer " + key });
-});
-$("local").addEventListener("click", () => connect({ "X-Unkey-Principal": localPrincipal }));
-$("disconnect").addEventListener("click", guardedDisconnect);
-$("demo-connect").addEventListener("click", showConnect);
-$("connect-cancel").addEventListener("click", () => { $("connect").hidden = true; startDemo(); });
-$("add-product").addEventListener("click", () => { if (!demoReadOnly()) productForm(); });
+accountForm("sign-in");
+accountForm("sign-up");
+$("sign-out").addEventListener("click", signOut);
+window.addEventListener("hashchange", render);
+$("add-product").addEventListener("click", edit(() => productForm()));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("more").addEventListener("click", () => load(true));
 $("filters").addEventListener("submit", (event) => event.preventDefault());
 for (const tab of document.querySelectorAll("[data-view]")) tab.addEventListener("click", () => changeView(tab.dataset.view));
-startDemo();
 
 $("export").addEventListener("click", async () => {
   try {
@@ -572,12 +577,4 @@ $("export").addEventListener("click", async () => {
   } catch (err) { showError(err); }
 });
 
-function productForm(x = null) { if (!demoReadOnly()) productFormUnguarded(x); }
-
-function warehouseForm(x = null) { if (!demoReadOnly()) warehouseFormUnguarded(x); }
-
-async function stockForm() { if (!demoReadOnly()) await stockFormUnguarded(); }
-
-async function transferForm() { if (!demoReadOnly()) await transferFormUnguarded(); }
-
-async function orderForm() { if (!demoReadOnly()) await orderFormUnguarded(); }
+start();

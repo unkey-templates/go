@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -21,13 +20,6 @@ type Principal struct {
 	KeySpaceID  string
 	Roles       []string
 	Permissions []string
-}
-
-type principalKey struct{}
-
-func principalFrom(ctx context.Context) Principal {
-	p, _ := ctx.Value(principalKey{}).(Principal)
-	return p
 }
 
 func stringList(v any, present bool) ([]string, bool) {
@@ -85,20 +77,23 @@ func parsePrincipal(raw string) (Principal, error) {
 	return Principal{Subject: subject, KeyID: keyID, KeySpaceID: keySpaceID, Roles: roles, Permissions: perms}, nil
 }
 
-func authenticate(r *http.Request, permission string) (Principal, error) {
+// authenticateKey returns the caller for an API request under /v1/. It fails
+// closed: without the header that the Unkey Key Auth policy adds, the request is
+// rejected. Session cookies are never read here.
+func authenticateKey(r *http.Request, permission string) (caller, error) {
 	values := r.Header.Values("X-Unkey-Principal")
 	if len(values) == 0 {
-		return Principal{}, unauthorized("X-Unkey-Principal is missing")
+		return caller{}, unauthorized("X-Unkey-Principal is missing")
 	}
 	if len(values) != 1 {
-		return Principal{}, unauthorized("X-Unkey-Principal is malformed")
+		return caller{}, unauthorized("X-Unkey-Principal is malformed")
 	}
 	p, err := parsePrincipal(values[0])
 	if err != nil {
-		return Principal{}, err
+		return caller{}, err
 	}
 	if !slices.Contains(p.Permissions, permission) {
-		return Principal{}, problem(http.StatusForbidden, "forbidden", "Missing permission "+permission)
+		return caller{}, problem(http.StatusForbidden, "forbidden", "Missing permission "+permission)
 	}
-	return p, nil
+	return caller{actor: p.Subject, scope: []string{"key", p.KeySpaceID, p.Subject}}, nil
 }

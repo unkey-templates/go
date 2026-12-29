@@ -188,7 +188,7 @@ func TestMigrationsSeedAndHealth(t *testing.T) {
 	}
 	equal(t, doc.OpenAPI, "3.1.0")
 	for _, rt := range f.server.routes {
-		if _, ok := doc.Paths[rt.path][strings.ToLower(rt.method)]; !ok {
+		if _, ok := doc.Paths["/v1"+rt.path][strings.ToLower(rt.method)]; !ok {
 			t.Errorf("OpenAPI is missing %s %s", rt.method, rt.path)
 		}
 	}

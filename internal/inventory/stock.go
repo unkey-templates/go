@@ -34,7 +34,7 @@ func (s *Server) stockRoutes() []*route {
 	}
 	return []*route{
 		{
-			method: "GET", path: "/v1/stock", summary: "List stock by product and warehouse", tag: "Stock", operationID: "listStock",
+			method: "GET", path: "/stock", summary: "List stock by product and warehouse", tag: "Stock", operationID: "listStock",
 			permission: PermRead, response: Page[Stock]{}, status: 200, query: pagination(stockFilters...),
 			handle: func(r *request) (result, error) {
 				q := &queryBuilder{}
@@ -43,7 +43,7 @@ func (s *Server) stockRoutes() []*route {
 			},
 		},
 		{
-			method: "POST", path: "/v1/stock/adjustments", summary: "Receive, remove, or correct stock", tag: "Stock", operationID: "adjustStock",
+			method: "POST", path: "/stock/adjustments", summary: "Receive, remove, or correct stock", tag: "Stock", operationID: "adjustStock",
 			permission: PermWrite, response: StockChange{}, status: 201, idempotent: true,
 			input: object([]string{"productId", "warehouseId", "delta", "reason"}, map[string]schema{
 				"productId": uuidSchema(), "warehouseId": uuidSchema(),
@@ -65,7 +65,7 @@ func (s *Server) stockRoutes() []*route {
 			},
 		},
 		{
-			method: "POST", path: "/v1/stock/transfers", summary: "Transfer available stock between warehouses", tag: "Stock", operationID: "transferStock",
+			method: "POST", path: "/stock/transfers", summary: "Transfer available stock between warehouses", tag: "Stock", operationID: "transferStock",
 			permission: PermWrite, response: Transfer{}, status: 201, idempotent: true,
 			input: object([]string{"productId", "fromWarehouseId", "toWarehouseId", "quantity", "reason"}, map[string]schema{
 				"productId": uuidSchema(), "fromWarehouseId": uuidSchema(), "toWarehouseId": uuidSchema(),
@@ -74,7 +74,7 @@ func (s *Server) stockRoutes() []*route {
 			handle: s.transferStock,
 		},
 		{
-			method: "GET", path: "/v1/movements", summary: "List the stock ledger, newest first", tag: "Stock", operationID: "listMovements",
+			method: "GET", path: "/movements", summary: "List the stock ledger, newest first", tag: "Stock", operationID: "listMovements",
 			permission: PermRead, response: Page[Movement]{}, status: 200,
 			query: pagination(append(append([]parameter{}, stockFilters...),
 				filter("orderId", "Only movements for this order.", uuidSchema()),
@@ -92,7 +92,7 @@ func (s *Server) stockRoutes() []*route {
 			},
 		},
 		{
-			method: "GET", path: "/v1/summary", summary: "Get inventory totals", tag: "Reports", operationID: "getSummary",
+			method: "GET", path: "/summary", summary: "Get inventory totals", tag: "Reports", operationID: "getSummary",
 			permission: PermRead, response: Summary{}, status: 200,
 			handle: func(r *request) (result, error) {
 				sum, err := one[Summary](r.Context(), s.db, `SELECT
@@ -108,7 +108,7 @@ func (s *Server) stockRoutes() []*route {
 			},
 		},
 		{
-			method: "GET", path: "/v1/reports/stock.csv", summary: "Export all stock levels as CSV", tag: "Reports", operationID: "exportStock",
+			method: "GET", path: "/reports/stock.csv", summary: "Export all stock levels as CSV", tag: "Reports", operationID: "exportStock",
 			permission: PermRead, status: 200, handle: s.exportStock, query: stockFilters,
 		},
 	}

@@ -43,7 +43,21 @@ type request struct {
 
 func (r *request) id() string { return r.params["id"] }
 func (r *request) actor() string {
-	return principalFrom(r.Context()).Subject
+	return callerFrom(r.Context()).actor
+}
+
+type callerKey struct{}
+
+// caller is the authenticated user or API key behind a request. The inventory
+// handlers see only this, whichever way the request was authenticated.
+type caller struct {
+	actor string   // Recorded in the ledger and on orders.
+	scope []string // Separates the idempotency keys of different callers.
+}
+
+func callerFrom(ctx context.Context) caller {
+	c, _ := ctx.Value(callerKey{}).(caller)
+	return c
 }
 
 type result struct {
@@ -58,6 +72,8 @@ type parameter struct {
 	schema      schema
 }
 
+// A route is served under /v1 for API keys and under /api for dashboard
+// sessions. The path has neither prefix.
 type route struct {
 	method      string
 	path        string
@@ -81,11 +97,13 @@ type Server struct {
 	started time.Time
 	routes  []*route
 	openapi []byte
+
+	crossOrigin *http.CrossOriginProtection
 }
 
 // New registers the HTTP routes and builds the OpenAPI document.
 func New(db *pgxpool.Pool, log *slog.Logger) (*Server, error) {
-	s := &Server{db: db, log: log, started: time.Now()}
+	s := &Server{db: db, log: log, started: time.Now(), crossOrigin: http.NewCrossOriginProtection()}
 	s.routes = append(s.catalogRoutes(), s.stockRoutes()...)
 	s.routes = append(s.routes, s.orderRoutes()...)
 	for _, rt := range s.routes {
@@ -168,44 +186,54 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"durationMs", float64(time.Since(start).Microseconds())/1000)
 	}()
 
-	if r.URL.Path == "/v1" || strings.HasPrefix(r.URL.Path, "/v1/") {
-		w.Header().Set("Cache-Control", "no-store")
-		rt, params, allowed := s.match(r.Method, r.URL.Path)
-		if rt != nil {
-			routeName = rt.method + " " + rt.path
-		}
-		// Authenticate every API path before revealing which routes exist.
-		perm := PermRead
-		if rt != nil {
-			perm = rt.permission
-		} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			perm = PermWrite
-		}
-		p, err := authenticate(r, perm)
-		if err != nil {
-			s.writeProblem(rw, r, err)
-			return
-		}
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
-		if rt == nil {
-			if len(allowed) > 0 {
-				rw.Header().Set("Allow", strings.Join(allowed, ", "))
-				s.writeProblem(rw, r, problem(http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed"))
-			} else {
-				s.writeProblem(rw, r, notFound("Route"))
-			}
-			return
-		}
-		res, _, err := s.dispatch(rw, r, rt, params)
-		if err != nil {
-			s.writeProblem(rw, r, err)
-			return
-		}
-		s.writeResult(rw, r, res)
-		return
+	switch prefix, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/"); prefix {
+	case "v1":
+		routeName = s.inventory(rw, r, "/v1", authenticateKey)
+	case "api":
+		routeName = s.inventory(rw, r, "/api", func(r *http.Request, _ string) (caller, error) { return s.authenticateUser(r) })
+	case "auth":
+		routeName = s.authRoute(rw, r)
+	default:
+		routeName = s.public(rw, r)
 	}
+}
 
-	routeName = s.public(rw, r)
+// inventory serves the inventory routes under prefix. The handlers are the same
+// for API keys and dashboard sessions; only authenticate differs.
+func (s *Server) inventory(w http.ResponseWriter, r *http.Request, prefix string, authenticate func(*http.Request, string) (caller, error)) string {
+	w.Header().Set("Cache-Control", "no-store")
+	name := "unmatched"
+	rt, params, allowed := s.match(r.Method, strings.TrimPrefix(r.URL.Path, prefix))
+	// Authenticate every API path before revealing which routes exist.
+	perm := PermRead
+	if rt != nil {
+		name = rt.method + " " + prefix + rt.path
+		perm = rt.permission
+	} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		perm = PermWrite
+	}
+	c, err := authenticate(r, perm)
+	if err != nil {
+		s.writeProblem(w, r, err)
+		return name
+	}
+	r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
+	if rt == nil {
+		if len(allowed) > 0 {
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
+			s.writeProblem(w, r, problem(http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed"))
+		} else {
+			s.writeProblem(w, r, notFound("Route"))
+		}
+		return name
+	}
+	res, _, err := s.dispatch(w, r, rt, params)
+	if err != nil {
+		s.writeProblem(w, r, err)
+		return name
+	}
+	s.writeResult(w, r, res)
+	return name
 }
 
 func (s *Server) match(method, path string) (*route, map[string]string, []string) {
@@ -400,7 +428,7 @@ func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, err error)
 		// and request ID, never the request body or authentication headers.
 		s.log.Error("request failed", "requestId", requestID(r.Context()), "code", p.Code, "error", safeError(err))
 	}
-	if p.Status == http.StatusUnauthorized {
+	if p.Status == http.StatusUnauthorized && strings.HasPrefix(r.URL.Path, "/v1") {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
 	fields := p.Errors

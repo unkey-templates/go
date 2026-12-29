@@ -1,5 +1,6 @@
 // Command smoke starts the built binary against the configured database and
-// checks the public pages, authentication, and an inventory write.
+// checks the public pages, API authentication, dashboard accounts, and an
+// inventory write.
 package main
 
 import (
@@ -12,9 +13,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -29,6 +32,7 @@ func main() {
 type client struct {
 	base string
 	http *http.Client
+	csrf string
 }
 
 func (c client) request(method, path, principal string, body any, want int) ([]byte, error) {
@@ -49,6 +53,9 @@ func (c client) request(method, path, principal string, body any, want int) ([]b
 	}
 	if principal != "" {
 		req.Header.Set("X-Unkey-Principal", principal)
+	}
+	if c.csrf != "" {
+		req.Header.Set("X-CSRF-Token", c.csrf)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -129,6 +136,7 @@ func run() (err error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
+	// The Unkey gateway sets this header after it verifies an API key.
 	auth := `{"version":"v1","subject":"smoke","source":{"key":{"keyId":"key_smoke","keySpaceId":"ks_smoke","permissions":["inventory.read","inventory.write"]}}}`
 	checks := []struct {
 		path, auth, contains string
@@ -140,6 +148,9 @@ func run() (err error) {
 		{"/docs", "", "Stockroom API reference", 200},
 		{"/assets/app.js", "", "use strict", 200},
 		{"/v1/products", "", "unauthorized", 401},
+		{"/api/warehouses", "", "unauthorized", 401},
+		{"/api/warehouses", auth, "unauthorized", 401},
+		{"/auth/me", "", "unauthorized", 401},
 		{"/", "", "demo-banner", 200},
 		{"/demo/summary", "", `"products":6`, 200},
 		{"/demo/products", "", "MUG-CERAMIC", 200},
@@ -168,6 +179,10 @@ func run() (err error) {
 		return err
 	}
 
+	if err := c.checkAccount(); err != nil {
+		return err
+	}
+
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		return err
 	}
@@ -182,4 +197,78 @@ func run() (err error) {
 	}
 	fmt.Println("ok graceful shutdown")
 	return nil
+}
+
+// checkAccount signs up, signs out, signs in, and uses the dashboard API.
+func (c client) checkAccount() error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+	c.http = &http.Client{Timeout: 10 * time.Second, Jar: jar}
+	defer c.http.CloseIdleConnections()
+	email := "smoke-" + strings.ToLower(rand.Text()) + "@example.com"
+	password := rand.Text()
+	authenticate := func(path string, body map[string]string, want int) error {
+		data, err := c.request("POST", path, "", body, want)
+		if err != nil {
+			return err
+		}
+		var session struct {
+			CSRFToken string `json:"csrfToken"`
+		}
+		if err := json.Unmarshal(data, &session); err != nil {
+			return err
+		}
+		if session.CSRFToken == "" {
+			return fmt.Errorf("POST %s: no CSRF token", path)
+		}
+		c.csrf = session.CSRFToken
+		fmt.Printf("ok POST %s %d\n", path, want)
+		return nil
+	}
+	if err := authenticate("/auth/sign-up", map[string]string{"name": "Smoke test", "email": email, "password": password}, 201); err != nil {
+		return err
+	}
+	if err := c.check("POST", "/auth/sign-out", "", nil, 204, ""); err != nil {
+		return err
+	}
+	if err := c.check("GET", "/api/warehouses", "", nil, 401, "unauthorized"); err != nil {
+		return err
+	}
+	c.csrf = ""
+	if err := authenticate("/auth/sign-in", map[string]string{"email": email, "password": password}, 200); err != nil {
+		return err
+	}
+	if err := c.check("GET", "/auth/me", "", nil, 200, email); err != nil {
+		return err
+	}
+	if err := c.check("GET", "/api/warehouses", "", nil, 200, `"data"`); err != nil {
+		return err
+	}
+	// A session does not open the programmatic API.
+	if err := c.check("GET", "/v1/warehouses", "", nil, 401, "unauthorized"); err != nil {
+		return err
+	}
+	warehouse := map[string]string{"code": "SMOKE-" + rand.Text()[:20], "name": "Smoke test warehouse"}
+	token := c.csrf
+	c.csrf = ""
+	if err := c.check("POST", "/api/warehouses", "", warehouse, 403, "csrf_failed"); err != nil {
+		return err
+	}
+	c.csrf = token
+	data, err := c.request("POST", "/api/warehouses", "", warehouse, 201)
+	if err != nil {
+		return err
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(data, &created); err != nil {
+		return err
+	}
+	if err := c.check("DELETE", "/api/warehouses/"+created.ID, "", nil, 204, ""); err != nil {
+		return err
+	}
+	return c.check("POST", "/auth/sign-out", "", nil, 204, "")
 }

@@ -15,7 +15,7 @@ import (
 
 // The public demo serves a fixed sample inventory that is built into the
 // binary. It never reads the database, so visitors can browse the dashboard
-// without an API key and never see inventory that API callers created.
+// without an account and never see real inventory.
 
 var demoTime = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 

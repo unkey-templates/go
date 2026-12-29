@@ -105,7 +105,7 @@ func (s *Server) buildOpenAPI() ([]byte, error) {
 		if rt.input != nil {
 			op["requestBody"] = map[string]any{"required": true, "content": jsonContent(rt.input)}
 		}
-		add(rt.path, rt.method, op)
+		add("/v1"+rt.path, rt.method, op)
 	}
 	public := func(path, id, summary string, content any) {
 		add(path, "GET", map[string]any{

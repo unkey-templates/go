@@ -14,34 +14,44 @@
     <div class="brand"><img src="/assets/favicon.svg" alt="" width="30" height="30"><span>Stockroom</span></div>
     <nav aria-label="Main">
       <a href="/docs">API reference</a>
-      <button id="disconnect" class="ghost" type="button" hidden>Disconnect</button>
+      <a id="nav-sign-in" href="#sign-in" hidden>Sign in</a>
+      <span id="account" class="account" hidden><strong id="account-name"></strong><span id="account-email" class="sub"></span></span>
+      <button id="sign-out" class="secondary" type="button" hidden>Sign out</button>
     </nav>
   </header>
 
   <main>
     <div id="demo-banner" class="demo-banner" hidden>
-      <p><strong>Demo.</strong> You are viewing sample inventory, read-only, with no API key. Use an API key to manage your own inventory.</p>
-      <button id="demo-connect" type="button" class="secondary">Use an API key</button>
+      <p><strong>Live demo.</strong> You are viewing read-only sample data. Create an account to manage the live inventory.</p>
+      <div class="actions">
+        <a class="secondary" href="#sign-in">Sign in</a>
+        <a class="primary" href="#sign-up">Create account</a>
+      </div>
     </div>
-    <section id="connect" class="connect card" hidden>
-      <p class="eyebrow">Inventory management</p>
-      <h1>Know what you have,<br>and where it is.</h1>
-      <p class="muted">Track stock across warehouses, transfer units between locations, and reserve inventory for orders.</p>
-      <form id="connect-form">
-        <label for="api-key">Unkey API key</label>
-        <div class="connect-row">
-          <input id="api-key" type="password" autocomplete="off" placeholder="Enter your API key" required>
-          <button class="primary" type="submit">Open inventory</button>
-        </div>
-        <p class="hint">Your key stays in this page's memory and is cleared when you reload or disconnect.</p>
+
+    <section id="sign-in-view" class="auth card" aria-labelledby="sign-in-title" hidden>
+      <h1 id="sign-in-title">Sign in</h1>
+      <p class="muted">Open your Stockroom dashboard.</p>
+      <form id="sign-in-form" method="post">
+        <div class="field"><label for="sign-in-email">Email</label><input id="sign-in-email" name="email" type="email" autocomplete="username" maxlength="254" required></div>
+        <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="current-password" required></div>
+        <p id="sign-in-error" class="error" role="alert"></p>
+        <button class="primary" type="submit">Sign in</button>
       </form>
-      <details class="local">
-        <summary>Local development</summary>
-        <p class="hint">Use this only when running the app directly on your machine, without the Unkey gateway.</p>
-        <button id="local" type="button" class="secondary">Open with local development access</button>
-      </details>
-      <p id="connect-error" class="error" role="alert"></p>
-      <button id="connect-cancel" type="button" class="link">Back to the demo</button>
+      <p class="hint">Need an account? <a href="#sign-up">Create one</a>, or go <a href="#demo">back to the demo</a>.</p>
+    </section>
+
+    <section id="sign-up-view" class="auth card" aria-labelledby="sign-up-title" hidden>
+      <h1 id="sign-up-title">Create account</h1>
+      <p class="muted">Track stock across warehouses, transfer units, and reserve inventory for orders.</p>
+      <form id="sign-up-form" method="post">
+        <div class="field"><label for="sign-up-name">Name</label><input id="sign-up-name" name="name" autocomplete="name" maxlength="120" required></div>
+        <div class="field"><label for="sign-up-email">Email</label><input id="sign-up-email" name="email" type="email" autocomplete="username" maxlength="254" required></div>
+        <div class="field"><label for="sign-up-password">Password</label><input id="sign-up-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="password-hint" required><span id="password-hint" class="hint">At least 8 characters.</span></div>
+        <p id="sign-up-error" class="error" role="alert"></p>
+        <button class="primary" type="submit">Create account</button>
+      </form>
+      <p class="hint">Already have an account? <a href="#sign-in">Sign in</a>, or go <a href="#demo">back to the demo</a>.</p>
     </section>
 
     <section id="app" hidden>
