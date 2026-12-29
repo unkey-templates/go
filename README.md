@@ -4,7 +4,7 @@ Stockroom is a fork-ready Go web application and REST API for managing products,
 
 > **Screenshot:** TODO add a screenshot of the Stockroom dashboard.
 >
-> **Live demo:** TODO add the live demo URL.
+> **Live demo:** [https://stockroom-web-production-workspace-templates.unkey.app](https://stockroom-web-production-workspace-templates.unkey.app). It opens on a read-only demo with sample inventory, and you don't need an account to look around.
 
 The app uses Go's standard library HTTP server and the pgx Postgres driver. The dashboard is embedded HTML, CSS, and JavaScript, with no frontend build step. Opening `/` shows a public, read-only demo with sample data that is built into the binary. It needs no account and never reads the database.
 
