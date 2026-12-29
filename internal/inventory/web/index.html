@@ -19,7 +19,11 @@
   </header>
 
   <main>
-    <section id="connect" class="connect card">
+    <div id="demo-banner" class="demo-banner" hidden>
+      <p><strong>Demo.</strong> You are viewing sample inventory, read-only, with no API key. Use an API key to manage your own inventory.</p>
+      <button id="demo-connect" type="button" class="secondary">Use an API key</button>
+    </div>
+    <section id="connect" class="connect card" hidden>
       <p class="eyebrow">Inventory management</p>
       <h1>Know what you have,<br>and where it is.</h1>
       <p class="muted">Track stock across warehouses, transfer units between locations, and reserve inventory for orders.</p>
@@ -37,6 +41,7 @@
         <button id="local" type="button" class="secondary">Open with local development access</button>
       </details>
       <p id="connect-error" class="error" role="alert"></p>
+      <button id="connect-cancel" type="button" class="link">Back to the demo</button>
     </section>
 
     <section id="app" hidden>

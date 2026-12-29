@@ -140,6 +140,10 @@ func run() (err error) {
 		{"/docs", "", "Stockroom API reference", 200},
 		{"/assets/app.js", "", "use strict", 200},
 		{"/v1/products", "", "unauthorized", 401},
+		{"/", "", "demo-banner", 200},
+		{"/demo/summary", "", `"products":6`, 200},
+		{"/demo/products", "", "MUG-CERAMIC", 200},
+		{"/demo/orders", "", "SO-1001", 200},
 		{"/v1/products", auth, `"data"`, 200},
 		{"/v1/summary", auth, `"currency":"USD"`, 200},
 	}

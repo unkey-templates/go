@@ -456,6 +456,9 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) string {
 	case "/assets/app.js", "/assets/styles.css", "/assets/docs.js", "/assets/favicon.svg":
 		return s.publicMethod(w, r, "/assets/*", func() { s.asset(w, r, strings.TrimPrefix(path, "/assets/")) })
 	default:
+		if path == "/demo" || strings.HasPrefix(path, "/demo/") {
+			return s.demoRoute(w, r)
+		}
 		s.writeProblem(w, r, notFound("Route"))
 		return "unmatched"
 	}
